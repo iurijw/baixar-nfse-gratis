@@ -1,0 +1,130 @@
+from __future__ import annotations
+
+import base64
+import gzip
+import json
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from baixar import app as app_mod
+from baixar import config
+from baixar.app import app
+
+from .conftest import CNPJ, SENHA, gerar_pfx
+
+
+def _item(nsu: int, xml: bytes, tipo: str = "NFSE", evento: str | None = None) -> dict:
+    return {"NSU": nsu, "ChaveAcesso": f"CHAVE{nsu}", "TipoDocumento": tipo, "TipoEvento": evento,
+            "ArquivoXml": base64.b64encode(gzip.compress(xml)).decode(), "DataHoraGeracao": "2026-08-07T17:24:23"}
+
+
+class AdnSimulado:
+    def __init__(self, paginas: dict[int, list[dict]] | None = None, rejeicao: dict | None = None):
+        self.paginas = paginas or {}
+        self.rejeicao = rejeicao
+        self.chamadas: list[httpx.Request] = []
+
+    def __call__(self, req: httpx.Request) -> httpx.Response:
+        self.chamadas.append(req)
+        if self.rejeicao:
+            return httpx.Response(400, json={"StatusProcessamento": "REJEICAO", "Erros": [self.rejeicao]})
+        nsu = int(req.url.path.rsplit("/", 1)[1])
+        lote = self.paginas.get(nsu)
+        if not lote:
+            return httpx.Response(404, json={"StatusProcessamento": "NENHUM_DOCUMENTO_LOCALIZADO", "LoteDFe": []})
+        return httpx.Response(200, json={"StatusProcessamento": "DOCUMENTOS_LOCALIZADOS", "LoteDFe": lote})
+
+
+@pytest.fixture
+def cliente(monkeypatch):
+    monkeypatch.setattr(config, "PAUSA_PAGINAS", 0)
+    monkeypatch.setattr(config, "INTERVALO_MESMO_CNPJ", 0)
+    app_mod._ultimas.clear()
+    yield TestClient(app)
+    app.state.transport = None
+
+
+def _consultar(cliente, pfx, **extra):
+    dados = {"senha": SENHA, "cnpj": CNPJ, "nsu": "0", **extra}
+    r = cliente.post("/api/consultas", data=dados, files={"certificado": ("c.pfx", pfx)})
+    linhas = [json.loads(x) for x in r.text.splitlines() if x.strip()] if r.status_code == 200 else []
+    return r, linhas
+
+
+def test_baixa_notas_e_eventos_em_varias_paginas(cliente, pfx, nfse_xml):
+    pagina1 = [_item(i, nfse_xml) for i in range(1, 51)]
+    pagina2 = [_item(51, nfse_xml), _item(52, b"<evento><e101101></e101101></evento>", "EVENTO", "CANCELAMENTO")]
+    sim = AdnSimulado({0: pagina1, 50: pagina2})
+    app.state.transport = httpx.MockTransport(sim)
+    r, linhas = _consultar(cliente, pfx)
+    assert r.status_code == 200
+    tipos = [x["t"] for x in linhas]
+    assert tipos[0] == "inicio" and tipos[-1] == "fim"
+    docs = [x for x in linhas if x["t"] == "doc"]
+    assert len(docs) == 51
+    assert docs[0]["resumo"]["papel"] == "emitida"
+    assert docs[0]["resumo"]["valor_servico"] == 490.0
+    assert base64.b64decode(docs[0]["pdf"])[:4] == b"%PDF"
+    ev = [x for x in linhas if x["t"] == "evento"][0]
+    assert ev["situacao"] == "cancelada"
+    assert linhas[-1] == {"t": "fim", "motivo": "fim", "nsu": 52, "notas": 51, "eventos": 1}
+    assert sim.chamadas[0].url.params["cnpjConsulta"] == CNPJ
+    assert [c.url.path.rsplit("/", 1)[1] for c in sim.chamadas] == ["0", "50"]
+
+
+def test_sem_pdf(cliente, pfx, nfse_xml):
+    app.state.transport = httpx.MockTransport(AdnSimulado({0: [_item(1, nfse_xml)]}))
+    _, linhas = _consultar(cliente, pfx, pdf="false")
+    doc = [x for x in linhas if x["t"] == "doc"][0]
+    assert doc["pdf"] is None and doc["xml"]
+
+
+def test_procuracao_recusada_vira_erro_com_dica(cliente, pfx):
+    app.state.transport = httpx.MockTransport(AdnSimulado(rejeicao={"Codigo": "E2245", "Descricao": "Sem procuração"}))
+    _, linhas = _consultar(cliente, pfx, cnpj="11222333000181")
+    erro = linhas[-1]
+    assert erro["t"] == "erro"
+    assert erro["erro"]["mensagens"][0]["codigo"] == "E2245"
+    assert "procuração" in erro["erro"]["mensagens"][0]["dica"]
+
+
+def test_nada_encontrado(cliente, pfx):
+    app.state.transport = httpx.MockTransport(AdnSimulado())
+    _, linhas = _consultar(cliente, pfx, nsu="999")
+    assert linhas[-1]["t"] == "fim" and linhas[-1]["nsu"] == 999 and linhas[-1]["notas"] == 0
+
+
+def test_senha_errada(cliente, pfx):
+    r = cliente.post("/api/consultas", data={"senha": "x", "cnpj": CNPJ}, files={"certificado": ("c.pfx", pfx)})
+    assert r.status_code == 400
+    assert "Senha" in r.json()["erro"]["resumo"]
+
+
+def test_certificado_vencido(cliente):
+    velho = gerar_pfx(dias=-1)
+    r = cliente.post("/api/consultas", data={"senha": SENHA, "cnpj": CNPJ}, files={"certificado": ("c.pfx", velho)})
+    assert r.status_code == 400 and "vencido" in r.json()["erro"]["resumo"]
+
+
+def test_cnpj_invalido(cliente, pfx):
+    r = cliente.post("/api/consultas", data={"senha": SENHA, "cnpj": "123"}, files={"certificado": ("c.pfx", pfx)})
+    assert r.status_code == 400
+
+
+def test_mesma_consulta_em_sequencia_espera(cliente, pfx, monkeypatch):
+    monkeypatch.setattr(config, "INTERVALO_MESMO_CNPJ", 60)
+    app.state.transport = httpx.MockTransport(AdnSimulado())
+    assert _consultar(cliente, pfx)[0].status_code == 200
+    r, _ = _consultar(cliente, pfx)
+    assert r.status_code == 429
+
+
+def test_danfse_cancelada(cliente, nfse_xml):
+    r = cliente.post("/api/danfse", json={"xml": base64.b64encode(nfse_xml).decode(), "marca": "cancelada"})
+    assert r.status_code == 200 and r.content[:4] == b"%PDF"
+
+
+def test_saude(cliente):
+    assert cliente.get("/api/saude").json()["ok"] is True

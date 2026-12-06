@@ -1,0 +1,338 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import Counter from '../vendor/reactbits/Counter';
+import { ErroCertificado, lerCertificado, type InfoCertificado } from '../lib/certificado';
+import { limpar, mascarar, mascararDoc, nomeDaEmpresa, valido } from '../lib/cnpj';
+import * as mem from '../lib/armazenamento';
+import { dataBr, duracao, moeda, numero, quando } from '../lib/formatar';
+import type { useConsulta } from '../lib/useConsulta';
+import type { Ambiente } from '../lib/tipos';
+import { Turnstile } from './Turnstile';
+
+type Consulta = ReturnType<typeof useConsulta>;
+type Passo = 1 | 2 | 3;
+
+const AMBIENTE: Ambiente =
+  typeof location !== 'undefined' && new URLSearchParams(location.search).get('ambiente') === 'homologacao'
+    ? 'homologacao'
+    : 'producao';
+
+export function Ferramenta({ c, sitekey }: { c: Consulta; sitekey: string | null }) {
+  const [passo, setPasso] = useState<Passo>(1);
+  const [arquivo, setArquivo] = useState<File | null>(null);
+  const [bytes, setBytes] = useState<ArrayBuffer | null>(null);
+  const [senha, setSenha] = useState('');
+  const [info, setInfo] = useState<InfoCertificado | null>(null);
+  const [erroCert, setErroCert] = useState<string | null>(null);
+  const [arrastando, setArrastando] = useState(false);
+
+  const [modo, setModo] = useState<'proprio' | 'procurador'>('proprio');
+  const [cnpjDigitado, setCnpjDigitado] = useState('');
+  const [nome, setNome] = useState<string | null>(null);
+  const [recentes, setRecentes] = useState(mem.empresas());
+
+  const [inicio, setInicio] = useState<'novas' | 'tudo' | 'nsu'>('tudo');
+  const [nsuManual, setNsuManual] = useState('');
+  const [pdf, setPdf] = useState(true);
+  const [avisar, setAvisar] = useState(false);
+  const [token, setToken] = useState<string | null>(null);
+  const [tokenVersao, setTokenVersao] = useState(0);
+  const entradaArquivo = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const f = () => setRecentes(mem.empresas());
+    window.addEventListener('bnfse:empresas', f);
+    return () => window.removeEventListener('bnfse:empresas', f);
+  }, []);
+
+  const cnpj = modo === 'proprio' ? (info?.cnpj ?? '') : limpar(cnpjDigitado);
+  const cnpjOk = valido(cnpj);
+  const salva = cnpjOk ? recentes.find((e) => e.cnpj === cnpj) : undefined;
+  const nsuSalvo = salva?.ultimoNsu[AMBIENTE];
+
+  useEffect(() => {
+    setInicio(nsuSalvo ? 'novas' : 'tudo');
+  }, [cnpj, nsuSalvo]);
+
+  useEffect(() => {
+    if (!cnpjOk) {
+      setNome(null);
+      return;
+    }
+    if (salva?.nome) {
+      setNome(salva.nome);
+      return;
+    }
+    if (modo === 'proprio' && info) setNome(info.titular);
+    const ac = new AbortController();
+    void nomeDaEmpresa(cnpj, ac.signal).then((n) => n && setNome(n));
+    return () => ac.abort();
+  }, [cnpj, cnpjOk, modo, info, salva?.nome]);
+
+  async function escolher(f: File | undefined) {
+    if (!f) return;
+    setErroCert(null);
+    setInfo(null);
+    if (f.size > 64 * 1024) {
+      setErroCert('Esse arquivo é grande demais para um certificado A1. Procure o .pfx ou .p12.');
+      return;
+    }
+    setArquivo(f);
+    setBytes(await f.arrayBuffer());
+  }
+
+  function conferir() {
+    if (!bytes) return;
+    try {
+      const i = lerCertificado(bytes, senha);
+      setInfo(i);
+      setErroCert(i.vencido ? `Este certificado venceu em ${i.validoAte.toLocaleDateString('pt-BR')}. O Ambiente Nacional só aceita certificado válido.` : null);
+      if (!i.vencido) {
+        if (!i.cnpj) setModo('procurador');
+        setPasso(2);
+      }
+    } catch (e) {
+      setErroCert(e instanceof ErroCertificado ? e.message : 'Não consegui ler este certificado.');
+    }
+  }
+
+  const nsuInicial = inicio === 'novas' ? (nsuSalvo ?? 0) : inicio === 'nsu' ? Number(nsuManual || 0) : 0;
+  const rodando = c.fase === 'rodando' || c.fase === 'fila';
+  const podeBuscar = !!arquivo && !!info && cnpjOk && (!sitekey || !!token) && !rodando;
+
+  function buscar() {
+    if (!arquivo || !podeBuscar) return;
+    if (avisar && 'Notification' in window && Notification.permission === 'default') void Notification.requestPermission();
+    c.avisar.current = avisar;
+    void c.iniciar({ arquivo, senha, cnpj, nsu: nsuInicial, ambiente: AMBIENTE, pdf, turnstile: token ?? undefined }, nome);
+    setToken(null);
+    setTokenVersao((v) => v + 1);
+    requestAnimationFrame(() => document.getElementById('ferramenta')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
+  }
+
+  if (c.fase !== 'parado') return <Andamento c={c} aoNova={() => { c.limpar(); setPasso(3); }} />;
+
+  return (
+    <div className="ferramenta" id="ferramenta" aria-label="Baixar notas">
+      <ol className="passos" aria-label="Etapas">
+        {(['Certificado', 'Empresa', 'Notas'] as const).map((t, i) => {
+          const n = (i + 1) as Passo;
+          const feito = n < passo;
+          return (
+            <li key={t} className={n === passo ? 'atual' : feito ? 'feito' : ''}>
+              <button type="button" disabled={!feito} onClick={() => setPasso(n)} aria-current={n === passo ? 'step' : undefined}>
+                <span className="passo-n">{feito ? '✓' : n}</span>
+                {t}
+              </button>
+            </li>
+          );
+        })}
+      </ol>
+
+      {passo === 1 && (
+        <div className="passo" key="p1">
+          <h3>Seu certificado A1</h3>
+          <p className="quieto">O arquivo é lido aqui no navegador para conferir a senha. Ele só vai ao servidor na hora da consulta e não fica guardado.</p>
+          <label
+            className={`soltar${arrastando ? ' arrastando' : ''}${arquivo ? ' com-arquivo' : ''}`}
+            onDragOver={(e) => { e.preventDefault(); setArrastando(true); }}
+            onDragLeave={() => setArrastando(false)}
+            onDrop={(e) => { e.preventDefault(); setArrastando(false); void escolher(e.dataTransfer.files[0]); }}
+          >
+            <input ref={entradaArquivo} type="file" accept=".pfx,.p12,application/x-pkcs12" onChange={(e) => void escolher(e.target.files?.[0])} />
+            <span className="soltar-icone" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6l7-3z" /><path d="M9 12l2 2 4-4" /></svg>
+            </span>
+            {arquivo ? (
+              <span><strong>{arquivo.name}</strong><span className="quieto"> · trocar arquivo</span></span>
+            ) : (
+              <span><strong>Escolha o arquivo .pfx ou .p12</strong><span className="quieto"> ou arraste para cá</span></span>
+            )}
+          </label>
+          <div className="campo">
+            <label htmlFor="senha">Senha do certificado</label>
+            <input id="senha" type="password" autoComplete="off" value={senha} onChange={(e) => { setSenha(e.target.value); setErroCert(null); }}
+              onKeyDown={(e) => e.key === 'Enter' && conferir()} aria-invalid={!!erroCert} />
+          </div>
+          {erroCert && <p className="erro-campo" role="alert">{erroCert}</p>}
+          <button type="button" className="btn btn-primario" disabled={!bytes} onClick={conferir}>Conferir certificado</button>
+        </div>
+      )}
+
+      {passo === 2 && info && (
+        <div className="passo" key="p2">
+          <CartaoCertificado info={info} />
+          <h3>De quem são as notas?</h3>
+          <div className="opcoes" role="radiogroup">
+            <label className={`opcao${modo === 'proprio' ? ' marcada' : ''}${!info.cnpj ? ' inativa' : ''}`}>
+              <input type="radio" name="modo" checked={modo === 'proprio'} disabled={!info.cnpj} onChange={() => setModo('proprio')} />
+              <span><strong>Da empresa do certificado</strong>
+                <span className="quieto">{info.cnpj ? mascarar(info.cnpj) : 'Certificado de pessoa física (e-CPF)'}</span></span>
+            </label>
+            <label className={`opcao${modo === 'procurador' ? ' marcada' : ''}`}>
+              <input type="radio" name="modo" checked={modo === 'procurador'} onChange={() => setModo('procurador')} />
+              <span><strong>De outra empresa, como procurador</strong>
+                <span className="quieto">Para contadores: a empresa precisa ter dado procuração a este certificado.</span></span>
+            </label>
+          </div>
+          {modo === 'procurador' && (
+            <div className="campo">
+              <label htmlFor="cnpj">CNPJ da empresa das notas</label>
+              <input id="cnpj" inputMode="text" autoComplete="off" placeholder="00.000.000/0000-00" value={mascarar(cnpjDigitado)}
+                onChange={(e) => setCnpjDigitado(e.target.value)} aria-invalid={cnpjDigitado.length >= 14 && !cnpjOk} className="mono" />
+              {limpar(cnpjDigitado).length === 14 && !cnpjOk && <p className="erro-campo">Este CNPJ não é válido. Confira os dígitos.</p>}
+              {cnpjOk && nome && <p className="ok-campo">{nome}</p>}
+              {recentes.filter((e) => e.cnpj !== info.cnpj).length > 0 && (
+                <div className="recentes" aria-label="Empresas consultadas neste navegador">
+                  {recentes.filter((e) => e.cnpj !== info.cnpj).slice(0, 8).map((e) => (
+                    <button type="button" key={e.cnpj} className="chip" onClick={() => setCnpjDigitado(e.cnpj)} title={`Última consulta ${quando(e.ultimaConsulta)}`}>
+                      {e.apelido || e.nome || mascarar(e.cnpj)}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          <button type="button" className="btn btn-primario" disabled={!cnpjOk} onClick={() => setPasso(3)}>Continuar</button>
+        </div>
+      )}
+
+      {passo === 3 && info && (
+        <div className="passo" key="p3">
+          <div className="empresa-escolhida">
+            <span className="quieto">Notas de</span>
+            <strong>{nome || mascarar(cnpj)}</strong>
+            <span className="mono quieto">{mascarar(cnpj)}</span>
+            {AMBIENTE === 'homologacao' && <span className="selo">homologação</span>}
+          </div>
+          <h3>Quais notas?</h3>
+          <div className="opcoes" role="radiogroup">
+            {nsuSalvo != null && (
+              <label className={`opcao${inicio === 'novas' ? ' marcada' : ''}`}>
+                <input type="radio" name="inicio" checked={inicio === 'novas'} onChange={() => setInicio('novas')} />
+                <span><strong>Só as novas</strong>
+                  <span className="quieto">Desde a última consulta {salva ? quando(salva.ultimaConsulta) : ''} (NSU <span className="mono">{nsuSalvo}</span>)</span></span>
+              </label>
+            )}
+            <label className={`opcao${inicio === 'tudo' ? ' marcada' : ''}`}>
+              <input type="radio" name="inicio" checked={inicio === 'tudo'} onChange={() => setInicio('tudo')} />
+              <span><strong>Todas, desde a primeira</strong>
+                <span className="quieto">Emitidas e recebidas, até 10.000 documentos por vez</span></span>
+            </label>
+            <label className={`opcao${inicio === 'nsu' ? ' marcada' : ''}`}>
+              <input type="radio" name="inicio" checked={inicio === 'nsu'} onChange={() => setInicio('nsu')} />
+              <span><strong>A partir de um NSU</strong>
+                <span className="quieto">Para quem já sabe onde parou em outro sistema</span></span>
+            </label>
+          </div>
+          {inicio === 'nsu' && (
+            <div className="campo">
+              <label htmlFor="nsu">NSU inicial</label>
+              <input id="nsu" className="mono" inputMode="numeric" value={nsuManual} onChange={(e) => setNsuManual(e.target.value.replace(/\D/g, ''))} />
+            </div>
+          )}
+          <div className="marcas">
+            <label className="marca"><input type="checkbox" checked={pdf} onChange={(e) => setPdf(e.target.checked)} /> Gerar o PDF (DANFSe) de cada nota</label>
+            {'Notification' in window && (
+              <label className="marca"><input type="checkbox" checked={avisar} onChange={(e) => setAvisar(e.target.checked)} /> Avisar quando terminar</label>
+            )}
+          </div>
+          {sitekey && <Turnstile key={tokenVersao} sitekey={sitekey} aoValidar={setToken} />}
+          <button type="button" className="btn btn-primario btn-grande" disabled={!podeBuscar} onClick={buscar}>Buscar notas</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CartaoCertificado({ info }: { info: InfoCertificado }) {
+  return (
+    <div className="cartao-cert">
+      <span className="cartao-cert-icone" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M5 12l5 5 9-10" /></svg>
+      </span>
+      <div>
+        <strong>{info.titular}</strong>
+        <span className="quieto mono">{info.cnpj ? mascarar(info.cnpj) : info.cpf ? mascararDoc(info.cpf) : ''}</span>
+        <span className={`quieto${info.diasParaVencer < 30 ? ' alerta' : ''}`}>
+          Válido até {info.validoAte.toLocaleDateString('pt-BR')}
+          {info.diasParaVencer < 30 ? ` (vence em ${info.diasParaVencer} dias)` : ''}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function Andamento({ c, aoNova }: { c: Consulta; aoNova: () => void }) {
+  const [agora, setAgora] = useState(Date.now());
+  const rodando = c.fase === 'rodando' || c.fase === 'fila';
+  useEffect(() => {
+    if (!rodando) return;
+    const t = setInterval(() => setAgora(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [rodando]);
+  const total = useMemo(
+    () => (c.res?.notas ?? []).filter((n) => n.resumo.situacao === 'autorizada').reduce((s, n) => s + (n.resumo.valor_servico ?? 0), 0),
+    [c.res?.notas],
+  );
+  const seg = (agora - c.prog.inicio) / 1000;
+
+  return (
+    <div className="ferramenta andamento" id="ferramenta" aria-live="polite">
+      <div className="andamento-topo">
+        <span className={`pulso${rodando ? ' ativo' : ''}`} aria-hidden="true" />
+        <span>
+          {c.fase === 'fila' && `Na fila: ${c.prog.fila}º lugar. Começa em instantes.`}
+          {c.fase === 'rodando' && (c.prog.paginas ? `Lendo o Ambiente Nacional, página ${c.prog.paginas + 1}` : 'Conectando ao Ambiente Nacional')}
+          {c.fase === 'pronto' && (c.prog.fimMotivo === 'limite' ? 'Parte pronta: há mais notas para buscar' : 'Consulta concluída')}
+          {c.fase === 'parou' && 'Consulta interrompida'}
+          {c.fase === 'erro' && 'A consulta parou com um erro'}
+        </span>
+      </div>
+      <div className="contador">
+        <Counter value={c.prog.notas} fontSize="clamp(56px, 7vw, 88px)" fontWeight={600} locale="pt-BR" tabular />
+        <span className="contador-legenda">{c.prog.notas === 1 ? 'nota encontrada' : 'notas encontradas'}</span>
+      </div>
+      <dl className="numeros">
+        <div><dt>Valor autorizado</dt><dd>{moeda(total)}</dd></div>
+        <div><dt>Último NSU</dt><dd className="mono">{numero(c.prog.nsu)}</dd></div>
+        <div><dt>Tempo</dt><dd>{duracao(seg)}</dd></div>
+      </dl>
+      {c.ultimas.length > 0 && (
+        <ul className="ultimas" aria-label="Notas mais recentes">
+          {c.ultimas.map((n) => (
+            <li key={n.chave}>
+              <span className="mono">Nº {n.resumo.numero}</span>
+              <span className="ultimas-nome">{n.resumo.papel === 'emitida' ? n.resumo.tomador_nome : n.resumo.prestador_nome}</span>
+              <span>{moeda(n.resumo.valor_servico)}</span>
+              <span className="quieto">{dataBr(n.resumo.emissao)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {c.erro && (
+        <div className="aviso-erro" role="alert">
+          <strong>{c.erro.resumo}</strong>
+          {c.erro.mensagens.map((m, i) => (
+            <p key={i}>
+              {m.codigo && <span className="mono">{m.codigo} </span>}
+              {m.descricao !== c.erro!.resumo && m.descricao}
+              {m.dica && <span className="dica">{m.dica}</span>}
+            </p>
+          ))}
+        </div>
+      )}
+      <div className="acoes">
+        {rodando && <button type="button" className="btn btn-secundario" onClick={c.parar}>Parar e manter o que chegou</button>}
+        {(c.fase === 'erro' || c.fase === 'parou' || (c.fase === 'pronto' && c.prog.fimMotivo === 'limite')) && (
+          <button type="button" className="btn btn-primario" onClick={c.retomar}>
+            {c.fase === 'pronto' ? 'Buscar as próximas' : 'Retomar do NSU'} <span className="mono">{c.prog.nsu}</span>
+          </button>
+        )}
+        {!rodando && c.prog.notas > 0 && (
+          <a className="btn btn-primario" href="#resultado">Ver e baixar as notas</a>
+        )}
+        {!rodando && <button type="button" className="btn btn-texto" onClick={aoNova}>Nova consulta</button>}
+      </div>
+    </div>
+  );
+}

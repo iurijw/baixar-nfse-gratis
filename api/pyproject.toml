@@ -1,0 +1,38 @@
+[project]
+name = "baixar-nfse-gratis"
+version = "0.1.0"
+description = "Baixe as NFS-e do Ambiente Nacional em lote, grátis, com o certificado A1. Nada fica salvo no servidor."
+authors = [{ name = "Iuri JW", email = "iuriwissmann@gmail.com" }]
+license = "AGPL-3.0-only"
+requires-python = ">=3.12"
+dependencies = [
+    "certifi>=2026.7.22",
+    "cryptography>=50.0.1",
+    "fastapi>=0.141.1",
+    "httpx>=0.28.1",
+    "lxml>=6.1.3",
+    "python-multipart>=0.0.32",
+    "reportlab>=5.0.1",
+    "tzdata>=2026.4",
+    "uvicorn[standard]>=0.53.0",
+]
+
+[project.scripts]
+baixar-nfse-gratis = "baixar.app:main"
+
+[build-system]
+requires = ["uv_build>=0.8.13,<0.9.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "baixar"
+
+[dependency-groups]
+dev = ["pytest>=9.1.1", "pytest-asyncio>=1.4.0", "pypdf>=6.19.0"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+
+[tool.ruff]
+line-length = 120

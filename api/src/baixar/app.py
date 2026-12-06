@@ -1,0 +1,273 @@
+"""API do Baixar NFS-e Grátis: consulta a distribuição do ADN com o certificado do usuário e devolve tudo em stream.
+
+Regra da casa: nada do usuário é guardado. O certificado, a senha, o CNPJ e as notas só existem na memória durante a
+requisição; os logs têm só contagens e tempos.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import logging
+import re
+import time
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import httpx
+from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from pydantic import BaseModel
+
+from baixar import adn, config
+from baixar.nfse.certificate import Certificado, CertificadoError
+from baixar.nfse.constants import Ambiente
+from baixar.nfse.danfse.render import gerar_danfse
+from baixar.nfse.xml_reader import NFSeDoc, NfseXmlError
+from baixar.resumo import EVENTOS_CANCELAMENTO, EVENTOS_SUBSTITUICAO, resumir
+
+log = logging.getLogger("baixar")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+
+CNPJ_RE = re.compile(r"^[0-9A-Z]{12}[0-9]{2}$")
+
+app = FastAPI(title="Baixar NFS-e Grátis", docs_url=None, redoc_url=None, openapi_url=None)
+app.state.transport = None  # testes trocam por um ADN simulado
+
+_vagas = asyncio.Semaphore(config.MAX_CONSULTAS)
+_na_fila = 0
+_ultimas: dict[str, float] = {}
+
+
+def _linha(obj: dict[str, Any]) -> bytes:
+    import json
+
+    return (json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+
+
+def _b64(b: bytes | None) -> str | None:
+    return base64.b64encode(b).decode("ascii") if b else None
+
+
+def _erro(status: int, resumo: str, dica: str | None = None, *, tipo: str = "validacao") -> JSONResponse:
+    return JSONResponse(
+        {"erro": {"tipo": tipo, "resumo": resumo, "mensagens": [{"descricao": resumo, "dica": dica}] if dica else []}},
+        status_code=status,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.middleware("http")
+async def cabecalhos(request: Request, call_next):
+    resp: Response = await call_next(request)
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("Referrer-Policy", "no-referrer")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
+    resp.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; script-src 'self' https://challenges.cloudflare.com; "
+        "frame-src https://challenges.cloudflare.com; connect-src 'self' https://brasilapi.com.br "
+        "https://challenges.cloudflare.com; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; "
+        "font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+    )
+    return resp
+
+
+@app.get("/api/saude")
+async def saude() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "versao": config.APP_VERSION,
+        "commit": config.COMMIT,
+        "turnstile": config.TURNSTILE_SITEKEY or None,
+        "consultas_em_andamento": config.MAX_CONSULTAS - _vagas._value,  # noqa: SLF001
+        "na_fila": _na_fila,
+    }
+
+
+async def _turnstile_ok(token: str, ip: str | None) -> bool:
+    if not config.TURNSTILE_SECRET:
+        return True
+    if not token:
+        return False
+    try:
+        async with httpx.AsyncClient(timeout=10) as http:
+            r = await http.post(
+                "https://challenges.cloudflare.com/turnstile/v0/siteverify",
+                data={"secret": config.TURNSTILE_SECRET, "response": token, **({"remoteip": ip} if ip else {})},
+            )
+        return bool(r.json().get("success"))
+    except (httpx.HTTPError, ValueError):
+        log.warning("turnstile indisponível; consulta liberada")
+        return True
+
+
+@app.post("/api/consultas")
+async def consultar(
+    request: Request,
+    certificado: UploadFile = File(...),
+    senha: str = Form(""),
+    cnpj: str = Form(...),
+    nsu: int = Form(0),
+    ambiente: str = Form("producao"),
+    pdf: bool = Form(True),
+    turnstile: str = Form(""),
+):
+    pfx = await certificado.read(config.MAX_PFX_BYTES + 1)
+    if len(pfx) > config.MAX_PFX_BYTES:
+        return _erro(413, "O arquivo é grande demais para um certificado A1.", "Escolha o arquivo .pfx ou .p12.")
+    cnpj = re.sub(r"[^0-9A-Za-z]", "", cnpj).upper()
+    if not CNPJ_RE.match(cnpj):
+        return _erro(400, "CNPJ inválido.", "Digite os 14 caracteres do CNPJ da empresa das notas.")
+    if nsu < 0:
+        return _erro(400, "NSU inválido.", "Use 0 para começar do início.")
+    amb = Ambiente.HOMOLOGACAO if ambiente == "homologacao" else Ambiente.PRODUCAO
+    ip = request.headers.get("fly-client-ip") or (request.client.host if request.client else None)
+    if not await _turnstile_ok(turnstile, ip):
+        return _erro(403, "A verificação contra robôs falhou.", "Recarregue a página e tente de novo.", tipo="turnstile")
+
+    try:
+        cert = Certificado(pfx, senha)
+    except CertificadoError as exc:
+        return _erro(400, str(exc), "Confira o arquivo e a senha do certificado.", tipo="certificado")
+    finally:
+        del pfx, senha
+    if cert.info.vencido:
+        return _erro(400, "Este certificado está vencido.", "O Ambiente Nacional só aceita certificado válido.", tipo="certificado")
+
+    chave_limite = f"{amb.value}:{cnpj}:{nsu}"
+    agora = time.monotonic()
+    ultima = _ultimas.get(chave_limite)
+    if ultima and agora - ultima < config.INTERVALO_MESMO_CNPJ:
+        falta = int(config.INTERVALO_MESMO_CNPJ - (agora - ultima)) + 1
+        return _erro(429, f"Esta mesma consulta foi feita há pouco. Aguarde {falta} s.",
+                     "O Ambiente Nacional pode bloquear consultas repetidas em sequência.", tipo="intervalo")
+    _ultimas[chave_limite] = agora
+    for k, v in list(_ultimas.items()):
+        if agora - v > config.INTERVALO_MESMO_CNPJ:
+            _ultimas.pop(k, None)
+
+    ctx = None if app.state.transport is not None else cert.ssl_context()
+    info = cert.info
+    del cert
+    return StreamingResponse(
+        _percorrer(ctx, amb, cnpj, nsu, pdf, info.titular),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
+
+
+async def _percorrer(ctx, amb: Ambiente, cnpj: str, nsu: int, com_pdf: bool, titular: str) -> AsyncIterator[bytes]:
+    global _na_fila
+    inicio = time.monotonic()
+    _na_fila += 1
+    try:
+        posicao = _na_fila
+        while True:
+            try:
+                await asyncio.wait_for(_vagas.acquire(), timeout=2)
+                break
+            except TimeoutError:
+                yield _linha({"t": "fila", "posicao": posicao})
+    finally:
+        _na_fila -= 1
+
+    paginas = notas = eventos = 0
+    ultimo = nsu
+    try:
+        yield _linha({"t": "inicio", "nsu": nsu, "titular": titular, "ambiente": amb.value})
+        async with adn.cliente(ctx, transport=app.state.transport) as http:
+            while True:
+                lote = await adn.distribuicao(http, amb, ultimo, cnpj)
+                paginas += 1
+                for d in lote.documentos:
+                    if d.nsu is not None:
+                        ultimo = max(ultimo, d.nsu)
+                    if d.tipo == "NFSE" and d.xml:
+                        try:
+                            doc = NFSeDoc.from_bytes(d.xml)
+                        except NfseXmlError:
+                            continue
+                        res = resumir(doc, cnpj)
+                        pdf_bytes = await asyncio.to_thread(gerar_danfse, d.xml) if com_pdf else None
+                        notas += 1
+                        yield _linha({"t": "doc", "nsu": d.nsu, "chave": d.chave or res["chave"], "resumo": res,
+                                      "xml": _b64(d.xml), "pdf": _b64(pdf_bytes)})
+                    elif d.tipo == "EVENTO":
+                        ev = (d.tipo_evento or _tipo_evento(d.xml) or "").upper()
+                        situacao = ("cancelada" if ev in EVENTOS_CANCELAMENTO
+                                    else "substituida" if ev in EVENTOS_SUBSTITUICAO else None)
+                        eventos += 1
+                        yield _linha({"t": "evento", "nsu": d.nsu, "chave": d.chave, "evento": ev,
+                                      "situacao": situacao, "xml": _b64(d.xml)})
+                fim = lote.status == "NENHUM_DOCUMENTO_LOCALIZADO" or len(lote.documentos) < adn.TAMANHO_LOTE
+                yield _linha({"t": "pagina", "pagina": paginas, "nsu": ultimo, "documentos": len(lote.documentos),
+                              "notas": notas, "eventos": eventos})
+                if fim:
+                    yield _linha({"t": "fim", "motivo": "fim", "nsu": ultimo, "notas": notas, "eventos": eventos})
+                    break
+                if paginas >= config.MAX_PAGINAS:
+                    yield _linha({"t": "fim", "motivo": "limite", "nsu": ultimo, "notas": notas, "eventos": eventos})
+                    break
+                await asyncio.sleep(config.PAUSA_PAGINAS)
+    except adn.AdnError as exc:
+        yield _linha({"t": "erro", "nsu": ultimo, "erro": exc.as_dict()})
+    except Exception:  # noqa: BLE001
+        log.exception("falha inesperada na consulta")
+        yield _linha({"t": "erro", "nsu": ultimo, "erro": {"tipo": "interno", "resumo": "Erro inesperado no servidor. "
+                      "O que já chegou está salvo no seu navegador; retome a consulta.", "mensagens": []}})
+    finally:
+        _vagas.release()
+        del ctx
+        log.info("consulta paginas=%d notas=%d eventos=%d segundos=%.1f", paginas, notas, eventos,
+                 time.monotonic() - inicio)
+
+
+def _tipo_evento(xml: bytes | None) -> str | None:
+    if not xml:
+        return None
+    m = re.search(rb"<e(\d{6})[\s>]", xml)
+    return m.group(1).decode() if m else None
+
+
+class PedidoDanfse(BaseModel):
+    xml: str  # base64
+    marca: str | None = None  # "cancelada" | "substituida"
+
+
+@app.post("/api/danfse")
+async def danfse(p: PedidoDanfse) -> Response:
+    if len(p.xml) > 2_000_000:
+        return _erro(413, "XML grande demais.")
+    try:
+        xml = base64.b64decode(p.xml)
+        pdf = await asyncio.to_thread(gerar_danfse, xml, cancelada=p.marca == "cancelada",
+                                      substituida=p.marca == "substituida")
+    except (ValueError, NfseXmlError) as exc:
+        return _erro(400, f"Não foi possível gerar o PDF: {exc}")
+    return Response(pdf, media_type="application/pdf", headers={"Cache-Control": "no-store"})
+
+
+# --- site estático (web/dist) ---------------------------------------------------------------------
+if config.WEB_DIST and Path(config.WEB_DIST).is_dir():
+    _dist = Path(config.WEB_DIST).resolve()
+
+    @app.get("/{caminho:path}", include_in_schema=False)
+    async def site(caminho: str) -> Response:
+        alvo = (_dist / caminho).resolve()
+        if caminho and alvo.is_file() and _dist in alvo.parents:
+            cache = "public, max-age=31536000, immutable" if caminho.startswith("assets/") else "public, max-age=300"
+            return FileResponse(alvo, headers={"Cache-Control": cache})
+        if caminho.startswith("api/"):
+            return JSONResponse({"erro": "não encontrado"}, status_code=404)
+        return FileResponse(_dist / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+def main() -> None:
+    import uvicorn
+
+    uvicorn.run("baixar.app:app", host="0.0.0.0", port=8080, access_log=False, proxy_headers=True,
+                forwarded_allow_ips="*")
