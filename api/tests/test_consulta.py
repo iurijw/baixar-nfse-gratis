@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from baixar import app as app_mod
-from baixar import config
+from baixar import adn, config
 from baixar.app import app
 
 from .conftest import CNPJ, SENHA, gerar_pfx
@@ -41,6 +41,7 @@ class AdnSimulado:
 def cliente(monkeypatch):
     monkeypatch.setattr(config, "PAUSA_PAGINAS", 0)
     monkeypatch.setattr(config, "INTERVALO_MESMO_CNPJ", 0)
+    monkeypatch.setattr(adn, "ESPERAS_RETENTATIVA", (0, 0, 0))
     app_mod._ultimas.clear()
     yield TestClient(app)
     app.state.transport = None
@@ -167,3 +168,30 @@ def test_lote_de_cnpjs_continua_depois_de_rejeicao(cliente, pfx, nfse_xml):
 def test_lote_com_cnpj_repetido_e_recusado(cliente, pfx):
     r, _ = _consultar(cliente, pfx, cnpj=f"{CNPJ},{CNPJ}")
     assert r.status_code == 400
+
+
+class AdnQueDerruba(AdnSimulado):
+    """Derruba a conexão nas primeiras `falhas` chamadas, depois responde normalmente."""
+
+    def __init__(self, paginas, falhas: int):
+        super().__init__(paginas)
+        self.falhas = falhas
+
+    def __call__(self, req: httpx.Request) -> httpx.Response:
+        if self.falhas:
+            self.falhas -= 1
+            raise httpx.ReadError("Connection reset by peer", request=req)
+        return super().__call__(req)
+
+
+def test_conexao_derrubada_e_repetida(cliente, pfx, nfse_xml):
+    sim = AdnQueDerruba({0: [_item(1, nfse_xml)]}, falhas=2)
+    app.state.transport = httpx.MockTransport(sim)
+    _, linhas = _consultar(cliente, pfx, pdf="false")
+    assert linhas[-1]["t"] == "fim" and linhas[-1]["notas"] == 1
+
+
+def test_conexao_que_cai_sempre_vira_erro_para_retomar(cliente, pfx, nfse_xml):
+    app.state.transport = httpx.MockTransport(AdnQueDerruba({0: [_item(1, nfse_xml)]}, falhas=99))
+    _, linhas = _consultar(cliente, pfx, pdf="false")
+    assert linhas[-1]["t"] == "erro" and linhas[-1]["erro"]["tipo"] == "indisponivel"

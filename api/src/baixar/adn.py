@@ -7,8 +7,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import gzip
+import logging
 import ssl
 from dataclasses import dataclass, field
 from typing import Any
@@ -18,6 +20,8 @@ import httpx
 from baixar import config
 from baixar.nfse.constants import Ambiente
 from baixar.nfse.errors import MensagemSefin, extrair_mensagens
+
+log = logging.getLogger(__name__)
 
 TAMANHO_LOTE = 50
 
@@ -31,11 +35,13 @@ DICAS = {
 class AdnError(Exception):
     """Falha da consulta com mensagem pronta para o usuário."""
 
-    def __init__(self, resumo: str, mensagens: list[MensagemSefin] | None = None, *, tipo: str = "rejeicao"):
+    def __init__(self, resumo: str, mensagens: list[MensagemSefin] | None = None, *, tipo: str = "rejeicao",
+                 causa: str = ""):
         super().__init__(resumo)
         self.resumo = resumo
         self.mensagens = mensagens or []
         self.tipo = tipo
+        self.causa = causa or tipo
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -67,6 +73,8 @@ class Lote:
 def cliente(ctx: ssl.SSLContext | None, *, transport: httpx.AsyncBaseTransport | None = None) -> httpx.AsyncClient:
     kw: dict[str, Any] = {
         "timeout": httpx.Timeout(60.0, connect=15.0),
+        # não reaproveitar conexão parada há mais de alguns segundos: o ADN costuma fechá-las do lado dele
+        "limits": httpx.Limits(max_connections=2, keepalive_expiry=4.0),
         "headers": {"Accept": "application/json", "User-Agent": config.VER_APLIC},
     }
     if transport is not None:
@@ -76,20 +84,41 @@ def cliente(ctx: ssl.SSLContext | None, *, transport: httpx.AsyncBaseTransport |
     return httpx.AsyncClient(**kw)
 
 
+# Esperas antes de cada nova tentativa quando a falha é passageira (conexão derrubada, 5xx, 429).
+ESPERAS_RETENTATIVA: tuple[float, ...] = (2.0, 5.0, 12.0)
+
+
 async def distribuicao(http: httpx.AsyncClient, ambiente: Ambiente, nsu: int, cnpj_consulta: str) -> Lote:
+    """Uma página da distribuição. Falhas de rede e do servidor do ADN são repetidas algumas vezes antes de virar erro:
+    o ADN às vezes derruba a conexão reaproveitada entre uma página e outra."""
+    for tentativa, espera in enumerate((*ESPERAS_RETENTATIVA, None)):
+        try:
+            return await _pagina(http, ambiente, nsu, cnpj_consulta)
+        except AdnError as exc:
+            if exc.tipo != "indisponivel" or espera is None:
+                raise
+            log.info("adn instável (%s); tentativa %d de novo em %.0f s", exc.causa, tentativa + 2, espera)
+            await asyncio.sleep(espera)
+    raise AssertionError("inalcançável")
+
+
+async def _pagina(http: httpx.AsyncClient, ambiente: Ambiente, nsu: int, cnpj_consulta: str) -> Lote:
     url = f"{ambiente.adn_url}/contribuintes/DFe/{nsu}"
     try:
         resp = await http.get(url, params={"lote": "true", "cnpjConsulta": cnpj_consulta})
     except httpx.ConnectError as exc:
         if _alerta_certificado(exc):
             raise _recusa_certificado() from exc
-        raise AdnError("Não foi possível conectar ao Ambiente Nacional. Tente de novo em alguns minutos.", tipo="indisponivel") from exc
-    except httpx.ReadError as exc:
+        raise AdnError("Não foi possível conectar ao Ambiente Nacional. Tente de novo em alguns minutos.",
+                       tipo="indisponivel", causa="conexao") from exc
+    except (httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError) as exc:
         if _alerta_certificado(exc):
             raise _recusa_certificado() from exc
-        raise AdnError("A conexão com o Ambiente Nacional caiu. Retome a consulta.", tipo="indisponivel") from exc
+        raise AdnError("A conexão com o Ambiente Nacional caiu várias vezes seguidas. Retome a consulta em alguns minutos.",
+                       tipo="indisponivel", causa=type(exc).__name__) from exc
     except httpx.TimeoutException as exc:
-        raise AdnError("O Ambiente Nacional demorou demais para responder. Retome a consulta.", tipo="indisponivel") from exc
+        raise AdnError("O Ambiente Nacional demorou demais para responder. Retome a consulta.",
+                       tipo="indisponivel", causa="timeout") from exc
     return _lote(resp)
 
 
@@ -103,9 +132,10 @@ def _lote(resp: httpx.Response) -> Lote:
         if resp.status_code in (401, 403, 495, 496):
             raise _recusa_certificado()
         if resp.status_code == 429:
-            raise AdnError("O Ambiente Nacional pediu para esperar (muitas consultas). Tente de novo mais tarde.", tipo="indisponivel")
+            raise AdnError("O Ambiente Nacional pediu para esperar (muitas consultas). Tente de novo mais tarde.", tipo="indisponivel", causa="429")
         if resp.status_code >= 500:
-            raise AdnError(f"O Ambiente Nacional está fora do ar (HTTP {resp.status_code}). Tente de novo mais tarde.", tipo="indisponivel")
+            raise AdnError(f"O Ambiente Nacional está fora do ar (HTTP {resp.status_code}). Tente de novo mais tarde.", tipo="indisponivel",
+                           causa=str(resp.status_code))
         raise AdnError(f"Resposta inesperada do Ambiente Nacional (HTTP {resp.status_code}).", extrair_mensagens(resp.text[:2000]))
     status = status.upper()
     if status == "REJEICAO":
