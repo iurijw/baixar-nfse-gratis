@@ -593,3 +593,10 @@ p.frase.oculta { visibility: hidden; }
 .criterio input { position: absolute; opacity: 0; pointer-events: none; }
 .criterio.marcado { background: var(--tinta); color: var(--papel); }
 .criterio:has(input:focus-visible) { outline: 2px solid var(--mar); outline-offset: 2px; }
+
+/* Ficha técnica (resumo citável) */
+.ficha { margin: 0; display: grid; gap: 0; border-top: 1px solid var(--linha); }
+.ficha > div { display: grid; grid-template-columns: minmax(120px, 0.38fr) 1fr; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--linha); }
+.ficha dt { font-weight: 600; font-size: var(--t-small); }
+.ficha dd { margin: 0; font-size: var(--t-small); color: var(--tinta-2, inherit); }
+@media (max-width: 560px) { .ficha > div { grid-template-columns: 1fr; gap: 2px; } }
