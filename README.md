@@ -9,6 +9,9 @@ notas emitidas e recebidas do próprio CNPJ ou de clientes (como procurador), co
 2. Na consulta, o certificado vai para a API, que fala com o ADN por TLS mútuo
    (`GET /contribuintes/DFe/{NSU}?lote=true&cnpjConsulta=...`, 50 documentos por página) e devolve as notas aos poucos
    num stream NDJSON, já com o resumo e o DANFSe gerado a partir do XML.
+   Na consulta por período (`de`/`ate`, data de emissão), o ADN não informa o NSU de uma data, então a API acha o
+   NSU de início com busca exponencial + binária sobre a data de geração dos documentos (`api/src/baixar/periodo.py`,
+   ~2 × log2(documentos) sondagens) e para uma semana depois do fim do período.
 3. O ZIP, a planilha Excel e o CSV são montados no próprio navegador.
 
 O navegador não consegue abrir uma conexão com certificado de cliente sozinho, por isso a API existe.

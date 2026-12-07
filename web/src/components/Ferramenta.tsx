@@ -32,8 +32,10 @@ export function Ferramenta({ c, sitekey }: { c: Consulta; sitekey: string | null
   const [nomes, setNomes] = useState<Record<string, string | null>>({});
   const [recentes, setRecentes] = useState(mem.empresas());
 
-  const [inicio, setInicio] = useState<'novas' | 'tudo' | 'nsu'>('tudo');
+  const [inicio, setInicio] = useState<'novas' | 'tudo' | 'periodo' | 'nsu'>('tudo');
   const [nsuManual, setNsuManual] = useState('');
+  const [periodo, setPeriodo] = useState(() => atalhosPeriodo()[1].valor);
+  const periodoOk = !!periodo.de && !!periodo.ate && periodo.de <= periodo.ate;
   const [pdf, setPdf] = useState(true);
   const [avisar, setAvisar] = useState(false);
   const [token, setToken] = useState<string | null>(null);
@@ -59,7 +61,7 @@ export function Ferramenta({ c, sitekey }: { c: Consulta; sitekey: string | null
   const digitado = limpar(cnpjDigitado);
 
   useEffect(() => {
-    setInicio(comNsu.length ? 'novas' : 'tudo');
+    setInicio((x) => (x === 'periodo' ? x : comNsu.length ? 'novas' : 'tudo'));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cnpjs.join(','), comNsu.length]);
 
@@ -115,15 +117,16 @@ export function Ferramenta({ c, sitekey }: { c: Consulta; sitekey: string | null
     }
   }
 
-  const nsuDe = (c: string) => (inicio === 'novas' ? (salvas.get(c)?.ultimoNsu[AMBIENTE] ?? 0) : inicio === 'nsu' && !varias ? Number(nsuManual || 0) : 0);
+  const nsuDe = (c: string) => (inicio === 'periodo' ? 0 : inicio === 'novas' ? (salvas.get(c)?.ultimoNsu[AMBIENTE] ?? 0) : inicio === 'nsu' && !varias ? Number(nsuManual || 0) : 0);
   const rodando = c.fase === 'rodando' || c.fase === 'fila';
-  const podeBuscar = !!arquivo && !!info && cnpjOk && (!sitekey || !!token) && !rodando;
+  const podeBuscar = !!arquivo && !!info && cnpjOk && (!sitekey || !!token) && !rodando && (inicio !== 'periodo' || periodoOk);
 
   function buscar() {
     if (!arquivo || !podeBuscar) return;
     if (avisar && 'Notification' in window && Notification.permission === 'default') void Notification.requestPermission();
     c.avisar.current = avisar;
-    void c.iniciar({ arquivo, senha, ambiente: AMBIENTE, pdf, turnstile: token ?? undefined },
+    const filtro = inicio === 'periodo' ? { de: periodo.de, ate: periodo.ate } : {};
+    void c.iniciar({ arquivo, senha, ambiente: AMBIENTE, pdf, turnstile: token ?? undefined, ...filtro },
       cnpjs.map((x) => ({ cnpj: x, nome: nomeDe(x), nsu: nsuDe(x) })));
     setToken(null);
     setTokenVersao((v) => v + 1);
@@ -280,12 +283,40 @@ export function Ferramenta({ c, sitekey }: { c: Consulta; sitekey: string | null
               <span><strong>Todas, desde a primeira</strong>
                 <span className="quieto">Emitidas e recebidas, até 10.000 documentos por empresa</span></span>
             </label>
+            <label className={`opcao${inicio === 'periodo' ? ' marcada' : ''}`}>
+              <input type="radio" name="inicio" checked={inicio === 'periodo'} onChange={() => setInicio('periodo')} />
+              <span><strong>Por período</strong>
+                <span className="quieto">Só as notas emitidas entre duas datas. O site acha sozinho onde elas começam no Ambiente Nacional</span></span>
+            </label>
             {!varias && <label className={`opcao${inicio === 'nsu' ? ' marcada' : ''}`}>
               <input type="radio" name="inicio" checked={inicio === 'nsu'} onChange={() => setInicio('nsu')} />
               <span><strong>A partir de um NSU</strong>
                 <span className="quieto">Para quem já sabe onde parou em outro sistema</span></span>
             </label>}
           </div>
+          {inicio === 'periodo' && (
+            <div className="periodo">
+              <div className="periodo-atalhos" role="group" aria-label="Atalhos de período">
+                {atalhosPeriodo().map((a) => (
+                  <button type="button" key={a.nome} className={`chip${a.valor.de === periodo.de && a.valor.ate === periodo.ate ? ' marcado' : ''}`}
+                    aria-pressed={a.valor.de === periodo.de && a.valor.ate === periodo.ate} onClick={() => setPeriodo(a.valor)}>{a.nome}</button>
+                ))}
+              </div>
+              <div className="periodo-datas">
+                <div className="campo">
+                  <label htmlFor="periodo-de">Emitidas de</label>
+                  <input id="periodo-de" type="date" value={periodo.de} max={periodo.ate || undefined} required
+                    onChange={(e) => setPeriodo((p) => ({ ...p, de: e.target.value }))} />
+                </div>
+                <div className="campo">
+                  <label htmlFor="periodo-ate">até</label>
+                  <input id="periodo-ate" type="date" value={periodo.ate} min={periodo.de || undefined} required
+                    onChange={(e) => setPeriodo((p) => ({ ...p, ate: e.target.value }))} />
+                </div>
+              </div>
+              <p className="quieto">Cancelamentos feitos mais de uma semana depois do fim do período não entram nesta busca.</p>
+            </div>
+          )}
           {inicio === 'nsu' && !varias && (
             <div className="campo">
               <label htmlFor="nsu">NSU inicial</label>
@@ -304,6 +335,23 @@ export function Ferramenta({ c, sitekey }: { c: Consulta; sitekey: string | null
       )}
     </div>
   );
+}
+
+function iso(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function atalhosPeriodo(): Array<{ nome: string; valor: { de: string; ate: string } }> {
+  const hoje = new Date();
+  const a = hoje.getFullYear();
+  const m = hoje.getMonth();
+  return [
+    { nome: 'Este mês', valor: { de: iso(new Date(a, m, 1)), ate: iso(hoje) } },
+    { nome: 'Mês passado', valor: { de: iso(new Date(a, m - 1, 1)), ate: iso(new Date(a, m, 0)) } },
+    { nome: 'Últimos 3 meses', valor: { de: iso(new Date(a, m - 2, 1)), ate: iso(hoje) } },
+    { nome: 'Este ano', valor: { de: iso(new Date(a, 0, 1)), ate: iso(hoje) } },
+    { nome: 'Ano passado', valor: { de: iso(new Date(a - 1, 0, 1)), ate: iso(new Date(a - 1, 11, 31)) } },
+  ];
 }
 
 function CartaoCertificado({ info }: { info: InfoCertificado }) {
@@ -350,7 +398,8 @@ function Andamento({ c, aoNova }: { c: Consulta; aoNova: () => void }) {
         <span>
           {c.fase === 'fila' && `Na fila: ${c.prog.fila}º lugar. Começa em instantes.`}
           {c.fase === 'rodando' && lote && `Empresa ${c.prog.atual + 1} de ${empresas.length}: ${daVez?.nome || mascarar(daVez?.cnpj ?? '')}`}
-          {c.fase === 'rodando' && !lote && (c.prog.paginas ? `Lendo o Ambiente Nacional, página ${c.prog.paginas + 1}` : 'Conectando ao Ambiente Nacional')}
+          {c.fase === 'rodando' && !lote && c.prog.busca != null && `Procurando o começo do período no Ambiente Nacional (${c.prog.busca} ${c.prog.busca === 1 ? 'salto' : 'saltos'})`}
+          {c.fase === 'rodando' && !lote && c.prog.busca == null && (c.prog.paginas ? `Lendo o Ambiente Nacional, página ${c.prog.paginas + 1}` : 'Conectando ao Ambiente Nacional')}
           {c.fase === 'pronto' && (c.prog.fimMotivo === 'limite' ? 'Parte pronta: há mais notas para buscar'
             : lote && comErro ? `Concluída, com ${comErro} ${comErro === 1 ? 'empresa recusada' : 'empresas recusadas'}` : 'Consulta concluída')}
           {c.fase === 'parou' && 'Consulta interrompida'}

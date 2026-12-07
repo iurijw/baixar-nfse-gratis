@@ -7,6 +7,7 @@ export type Evento_ =
   | { t: 'inicio'; cnpj?: string; nsu: number; titular: string }
   | { t: 'nota'; nota: Nota }
   | { t: 'evento'; evento: Evento }
+  | { t: 'busca'; cnpj?: string; sondagens: number; de: string; nsu?: number; pronto?: boolean }
   | { t: 'pagina'; cnpj?: string; pagina: number; nsu: number; documentos: number; notas: number; eventos: number }
   | { t: 'fim'; cnpj?: string; motivo: 'fim' | 'limite'; nsu: number; notas: number; eventos: number }
   | { t: 'erro'; cnpj?: string; nsu: number | null; erro: ErroApi };
@@ -20,6 +21,9 @@ export interface Pedido {
   ambiente: Ambiente;
   pdf: boolean;
   turnstile?: string;
+  /** Período de emissão (AAAA-MM-DD). Começando do NSU 0, o servidor acha o NSU de início sozinho. */
+  de?: string;
+  ate?: string;
 }
 
 function bytes(b64: string | null | undefined): Uint8Array | null {
@@ -39,6 +43,8 @@ export async function consultar(p: Pedido, aoReceber: (e: Evento_) => void, sina
   form.append('ambiente', p.ambiente);
   form.append('pdf', String(p.pdf));
   if (p.turnstile) form.append('turnstile', p.turnstile);
+  if (p.de) form.append('de', p.de);
+  if (p.ate) form.append('ate', p.ate);
 
   let resp: Response;
   try {

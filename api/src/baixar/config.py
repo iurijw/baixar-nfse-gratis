@@ -24,6 +24,8 @@ MAX_PAGINAS = int(os.environ.get("BAIXAR_MAX_PAGINAS", "200"))
 MAX_CNPJS_LOTE = int(os.environ.get("BAIXAR_MAX_CNPJS", "30"))
 # Pausa entre páginas do ADN, em segundos (o ADN não documenta limite; na NF-e há "consumo indevido").
 PAUSA_PAGINAS = float(os.environ.get("BAIXAR_PAUSA", "1.0"))
+# Pausa entre as sondagens da busca do início de um período (são poucas e espaçadas).
+PAUSA_BUSCA = float(os.environ.get("BAIXAR_PAUSA_BUSCA", "0.5"))
 # Intervalo mínimo entre consultas que começam do mesmo NSU para o mesmo CNPJ (só em memória).
 INTERVALO_MESMO_CNPJ = float(os.environ.get("BAIXAR_INTERVALO_CNPJ", "60"))
 # Tamanho máximo do arquivo do certificado.

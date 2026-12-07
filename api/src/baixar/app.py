@@ -12,6 +12,7 @@ import logging
 import re
 import time
 from collections.abc import AsyncIterator
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +21,7 @@ from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
-from baixar import adn, config
+from baixar import adn, config, periodo
 from baixar.nfse.certificate import Certificado, CertificadoError
 from baixar.nfse.constants import Ambiente
 from baixar.nfse.danfse.render import gerar_danfse
@@ -140,6 +141,8 @@ async def consultar(
     ambiente: str = Form("producao"),
     pdf: bool = Form(True),
     turnstile: str = Form(""),
+    de: str = Form(""),
+    ate: str = Form(""),
 ):
     """Uma empresa ou um lote (procurador): `cnpj` e `nsu` aceitam listas separadas por vírgula, na mesma ordem."""
     pfx = await certificado.read(config.MAX_PFX_BYTES + 1)
@@ -160,6 +163,14 @@ async def consultar(
         nsus = nsus * len(cnpjs)
     if len(nsus) != len(cnpjs) or any(n < 0 for n in nsus):
         return _erro(400, "NSU inválido.", "Use 0 para começar do início.")
+    try:
+        inicio_periodo = date.fromisoformat(de) if de else None
+        fim_periodo = date.fromisoformat(ate) if ate else None
+    except ValueError:
+        return _erro(400, "Data do período inválida.", "Use datas no formato AAAA-MM-DD.")
+    if inicio_periodo and fim_periodo and fim_periodo < inicio_periodo:
+        return _erro(400, "O fim do período vem antes do início.", "Confira as datas.")
+    filtro = (inicio_periodo, fim_periodo) if inicio_periodo or fim_periodo else None
     amb = Ambiente.HOMOLOGACAO if ambiente == "homologacao" else Ambiente.PRODUCAO
     ip = request.headers.get("fly-client-ip") or (request.client.host if request.client else None)
     if not await _turnstile_ok(turnstile, ip):
@@ -180,7 +191,7 @@ async def consultar(
             _ultimas.pop(k, None)
     recentes: dict[str, int] = {}
     for c, n in zip(cnpjs, nsus, strict=True):
-        ultima = _ultimas.get(f"{amb.value}:{c}:{n}")
+        ultima = _ultimas.get(f"{amb.value}:{c}:{n}:{de}:{ate}")
         if ultima:
             recentes[c] = int(config.INTERVALO_MESMO_CNPJ - (agora - ultima)) + 1
     if len(cnpjs) == 1 and recentes:
@@ -188,20 +199,20 @@ async def consultar(
                      "O Ambiente Nacional pode bloquear consultas repetidas em sequência.", tipo="intervalo")
     for c, n in zip(cnpjs, nsus, strict=True):
         if c not in recentes:
-            _ultimas[f"{amb.value}:{c}:{n}"] = agora
+            _ultimas[f"{amb.value}:{c}:{n}:{de}:{ate}"] = agora
 
     ctx = None if app.state.transport is not None else cert.ssl_context()
     info = cert.info
     del cert
     return StreamingResponse(
-        _lote(ctx, amb, list(zip(cnpjs, nsus, strict=True)), pdf, info.titular, recentes),
+        _lote(ctx, amb, list(zip(cnpjs, nsus, strict=True)), pdf, info.titular, recentes, filtro),
         media_type="application/x-ndjson",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
 
 
 async def _lote(ctx, amb: Ambiente, itens: list[tuple[str, int]], com_pdf: bool, titular: str,
-                recentes: dict[str, int]) -> AsyncIterator[bytes]:
+                recentes: dict[str, int], filtro: tuple[date | None, date | None] | None = None) -> AsyncIterator[bytes]:
     """Fila, depois as empresas uma a uma. Rejeição de uma (ex.: sem procuração) não para as outras."""
     global _na_fila
     inicio = time.monotonic()
@@ -230,7 +241,7 @@ async def _lote(ctx, amb: Ambiente, itens: list[tuple[str, int]], com_pdf: bool,
                         "mensagens": []}})
                     continue
                 parar = False
-                async for linha, fatal in _percorrer(http, amb, cnpj, nsu, com_pdf, titular, contagem):
+                async for linha, fatal in _percorrer(http, amb, cnpj, nsu, com_pdf, titular, contagem, filtro):
                     yield linha
                     parar = parar or fatal
                 if parar:
@@ -247,12 +258,41 @@ async def _lote(ctx, amb: Ambiente, itens: list[tuple[str, int]], com_pdf: bool,
 
 
 async def _percorrer(http, amb: Ambiente, cnpj: str, nsu: int, com_pdf: bool, titular: str,
-                     contagem: list[int]) -> AsyncIterator[tuple[bytes, bool]]:
-    """Linhas de uma empresa. O bool diz se o erro impede as próximas (certificado recusado, ADN fora)."""
+                     contagem: list[int], filtro: tuple[date | None, date | None] | None = None,
+                     ) -> AsyncIterator[tuple[bytes, bool]]:
+    """Linhas de uma empresa. O bool diz se o erro impede as próximas (certificado recusado, ADN fora).
+
+    Com ``filtro`` (período de emissão): começando do zero, acha o NSU de início por busca binária; só entrega as
+    notas emitidas no período (e os eventos de notas daqueles meses) e para um pouco depois do fim dele."""
     paginas = notas = eventos = 0
     ultimo = nsu
+    de, ate = filtro or (None, None)
+    de_txt, ate_txt = (de.isoformat() if de else None), (ate.isoformat() if ate else None)
+    parar_depois = (ate + periodo.FOLGA_FIM).isoformat() if ate else None
     try:
         yield _linha({"t": "inicio", "cnpj": cnpj, "nsu": nsu, "titular": titular, "ambiente": amb.value}), False
+        if de and nsu == 0:
+            feitas = [0]
+
+            async def sondar(n: int) -> adn.Lote:
+                if feitas[0] > 1:
+                    await asyncio.sleep(config.PAUSA_BUSCA)
+                contagem[0] += 1
+                return await adn.distribuicao(http, amb, n, cnpj)
+
+            def marcar(n: int) -> None:
+                feitas[0] = n
+
+            busca = asyncio.create_task(periodo.achar_inicio(sondar, de, marcar))
+            yield _linha({"t": "busca", "cnpj": cnpj, "sondagens": 0, "de": de_txt}), False
+            while not busca.done():
+                await asyncio.wait({busca}, timeout=1.5)
+                if not busca.done():
+                    yield _linha({"t": "busca", "cnpj": cnpj, "sondagens": feitas[0], "de": de_txt}), False
+            ultimo = busca.result()
+            log.info("busca por período: %d sondagens", feitas[0])
+            yield _linha({"t": "busca", "cnpj": cnpj, "sondagens": feitas[0], "de": de_txt, "nsu": ultimo,
+                          "pronto": True}), False
         while True:
             lote = await adn.distribuicao(http, amb, ultimo, cnpj)
             paginas += 1
@@ -266,12 +306,18 @@ async def _percorrer(http, amb: Ambiente, cnpj: str, nsu: int, com_pdf: bool, ti
                     except NfseXmlError:
                         continue
                     res = resumir(doc, cnpj)
+                    emissao = (res.get("emissao") or "")[:10]
+                    if filtro and emissao and ((de_txt and emissao < de_txt) or (ate_txt and emissao > ate_txt)):
+                        continue
                     pdf_bytes = await asyncio.to_thread(gerar_danfse, d.xml) if com_pdf else None
                     notas += 1
                     contagem[1] += 1
                     yield _linha({"t": "doc", "cnpj": cnpj, "nsu": d.nsu, "chave": d.chave or res["chave"], "resumo": res,
                                   "xml": _b64(d.xml), "pdf": _b64(pdf_bytes)}), False
                 elif d.tipo == "EVENTO":
+                    mes = periodo.mes_da_chave(d.chave)
+                    if filtro and mes and ((de_txt and mes < de_txt[:7]) or (ate_txt and mes > ate_txt[:7])):
+                        continue
                     ev = (d.tipo_evento or _tipo_evento(d.xml) or "").upper()
                     situacao = ("cancelada" if ev in EVENTOS_CANCELAMENTO
                                 else "substituida" if ev in EVENTOS_SUBSTITUICAO else None)
@@ -280,6 +326,8 @@ async def _percorrer(http, amb: Ambiente, cnpj: str, nsu: int, com_pdf: bool, ti
                     yield _linha({"t": "evento", "cnpj": cnpj, "nsu": d.nsu, "chave": d.chave, "evento": ev,
                                   "situacao": situacao, "xml": _b64(d.xml)}), False
             fim = lote.status == "NENHUM_DOCUMENTO_LOCALIZADO" or len(lote.documentos) < adn.TAMANHO_LOTE
+            if parar_depois and any((periodo.data_doc(d) or "") > parar_depois for d in lote.documentos):
+                fim = True
             yield _linha({"t": "pagina", "cnpj": cnpj, "pagina": paginas, "nsu": ultimo,
                           "documentos": len(lote.documentos), "notas": notas, "eventos": eventos}), False
             if fim or paginas >= config.MAX_PAGINAS:

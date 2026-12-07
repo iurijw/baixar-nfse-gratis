@@ -530,3 +530,11 @@ p.frase.oculta { visibility: hidden; }
 .frase-marca.ativa.parada span { animation-play-state: paused; }
 .frase-marca:hover::before { background: var(--quieto); }
 @keyframes marca-enche { to { width: 100%; } }
+
+/* Consulta por período */
+.periodo { display: grid; gap: 12px; margin-top: 4px; }
+.periodo-atalhos { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip.marcado { background: var(--mar-claro); border-color: color-mix(in srgb, var(--mar) 40%, transparent); color: var(--mar-forte); }
+.periodo-datas { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.periodo-datas input { min-width: 0; font-variant-numeric: tabular-nums; }
+.periodo .quieto { margin: 0; font-size: var(--t-small); }

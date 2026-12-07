@@ -215,3 +215,20 @@ def test_numeros_guarda_por_um_minuto(cliente, monkeypatch):
         r = cliente.get("/api/numeros")
         assert r.json() == {"consultas": 3, "notas": 40}
     assert len(chamadas) == 1
+
+
+def test_periodo_filtra_pela_emissao(cliente, pfx, nfse_xml):
+    emissao = app_mod.resumir(app_mod.NFSeDoc.from_bytes(nfse_xml), CNPJ)["emissao"][:10]
+    app.state.transport = httpx.MockTransport(AdnSimulado({0: [_item(1, nfse_xml), _item(2, nfse_xml)]}))
+    _, linhas = _consultar(cliente, pfx, de=emissao, ate=emissao)
+    assert any(x["t"] == "busca" and x.get("pronto") for x in linhas)
+    assert len([x for x in linhas if x["t"] == "doc"]) == 2
+    app_mod._ultimas.clear()
+    _, linhas = _consultar(cliente, pfx, de="2000-01-01", ate="2000-01-31")
+    assert not [x for x in linhas if x["t"] == "doc"]
+    assert linhas[-1]["t"] == "fim"
+
+
+def test_periodo_invertido(cliente, pfx):
+    r, _ = _consultar(cliente, pfx, de="2026-02-01", ate="2026-01-01")
+    assert r.status_code == 400

@@ -26,6 +26,8 @@ export interface Progresso {
   fimMotivo: 'fim' | 'limite' | null;
   /** Empresa da vez, num lote. */
   atual: number;
+  /** Sondagens da busca do início do período (null fora dela). */
+  busca: number | null;
 }
 
 export interface Resultado {
@@ -51,7 +53,7 @@ const TITULO = typeof document !== 'undefined' ? document.title : '';
 
 export function useConsulta() {
   const [fase, setFase] = useState<Fase>('parado');
-  const [prog, setProg] = useState<Progresso>({ fila: null, paginas: 0, notas: 0, eventos: 0, nsu: 0, inicio: 0, fimMotivo: null, atual: 0 });
+  const [prog, setProg] = useState<Progresso>({ fila: null, paginas: 0, notas: 0, eventos: 0, nsu: 0, inicio: 0, fimMotivo: null, atual: 0, busca: null });
   const [erro, setErro] = useState<ErroApi | null>(null);
   const [res, setRes] = useState<Resultado | null>(null);
   const [ultimas, setUltimas] = useState<Nota[]>([]);
@@ -88,7 +90,7 @@ export function useConsulta() {
       setErro(null);
       setFase('rodando');
       setProg((x) => ({ fila: null, paginas: continuar ? x.paginas : 0, notas: notasRef.current.length,
-        eventos: eventosRef.current.length, nsu: alvos[0].nsu, inicio: Date.now(), fimMotivo: null,
+        eventos: eventosRef.current.length, nsu: alvos[0].nsu, inicio: Date.now(), fimMotivo: null, busca: null,
         atual: empresasRef.current.findIndex((e) => e.cnpj === alvos[0].cnpj) }));
 
       let lote = 0;
@@ -119,6 +121,8 @@ export function useConsulta() {
           } else if (ev.t === 'inicio') {
             setFase('rodando');
             setProg((x) => ({ ...x, fila: null }));
+          } else if (ev.t === 'busca') {
+            setProg((x) => ({ ...x, busca: ev.pronto ? null : ev.sondagens, nsu: ev.nsu ?? x.nsu }));
           } else if (ev.t === 'nota') {
             const k = `${ev.nota.cnpj}:${ev.nota.chave}`;
             if (porChave.has(k)) return;
