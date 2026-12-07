@@ -4,6 +4,7 @@ import { baixar, gerarCsv, gerarPlanilha, gerarZip, nomeZip, type Empresas } fro
 import { avisoRetencao, dataBr, moeda, numero } from '../lib/formatar';
 import { mascarar, mascararDoc } from '../lib/cnpj';
 import type { Nota, Resumo } from '../lib/tipos';
+import { ModalDoacao, jaPediuDoacao } from './Pix';
 
 type Aba = 'todas' | 'emitida' | 'recebida' | 'canceladas';
 type CampoData = 'emissao' | 'competencia' | 'processamento';
@@ -126,7 +127,7 @@ export function Resultado({ res, rodando }: { res: Res; rodando: boolean }) {
   const [maisFiltros, setMaisFiltros] = useState(false);
   const [limite, setLimite] = useState(100);
   const [gerando, setGerando] = useState<string | null>(null);
-  const [baixou, setBaixou] = useState(false);
+  const [pedido, setPedido] = useState<'zip' | 'xlsx' | 'csv' | null>(null);
   const buscaAdiada = useDeferredValue(f.busca);
   const varias = res.empresas.length > 1;
   const nomes: Empresas = useMemo(() => new Map(res.empresas.map((e) => [e.cnpj, e.nome])), [res.empresas]);
@@ -185,6 +186,12 @@ export function Resultado({ res, rodando }: { res: Res; rodando: boolean }) {
   };
   const filtrado = filtradas.length !== res.notas.length;
 
+  /** Primeiro download da visita passa pelo pedido de doação; os outros vão direto. */
+  function pedir(tipo: 'zip' | 'xlsx' | 'csv') {
+    if (jaPediuDoacao()) void exportar(tipo);
+    else setPedido(tipo);
+  }
+
   async function exportar(tipo: 'zip' | 'xlsx' | 'csv') {
     setGerando(tipo);
     try {
@@ -208,7 +215,6 @@ export function Resultado({ res, rodando }: { res: Res; rodando: boolean }) {
       } else {
         baixar(gerarCsv(lista, multi), `notas_${sufixo}.csv`);
       }
-      setBaixou(true);
     } finally {
       setGerando(null);
     }
@@ -237,13 +243,13 @@ export function Resultado({ res, rodando }: { res: Res; rodando: boolean }) {
             <h2 id="titulo-resultado">{numero(res.notas.length)} {res.notas.length === 1 ? 'nota encontrada' : 'notas encontradas'}</h2>
           </div>
           <div className="exportar">
-            <button type="button" className="btn btn-primario" disabled={!filtradas.length || !!gerando || rodando} onClick={() => void exportar('zip')}>
+            <button type="button" className="btn btn-primario" disabled={!filtradas.length || !!gerando || rodando} onClick={() => pedir('zip')}>
               {gerando === 'zip' ? 'Montando o ZIP…' : `Baixar ZIP com XML e PDF${filtrado ? ` (${numero(filtradas.length)})` : ''}`}
             </button>
-            <button type="button" className="btn btn-secundario" disabled={!filtradas.length || !!gerando} onClick={() => void exportar('xlsx')}>
+            <button type="button" className="btn btn-secundario" disabled={!filtradas.length || !!gerando} onClick={() => pedir('xlsx')}>
               {gerando === 'xlsx' ? 'Gerando…' : 'Baixar planilha Excel'}
             </button>
-            <button type="button" className="btn btn-texto" disabled={!filtradas.length || !!gerando} onClick={() => void exportar('csv')}>CSV</button>
+            <button type="button" className="btn btn-texto" disabled={!filtradas.length || !!gerando} onClick={() => pedir('csv')}>CSV</button>
           </div>
         </header>
 
@@ -404,15 +410,12 @@ export function Resultado({ res, rodando }: { res: Res; rodando: boolean }) {
           <button type="button" className="btn btn-texto mais" onClick={() => setLimite((l) => l + 300)}>Mostrar mais {numero(Math.min(300, ordenadas.length - limite))} notas</button>
         )}
 
-        {baixou && (
-          <aside className="obrigado" aria-label="Doação">
-            <div>
-              <h3>Economizou um tempo? Um Pix ajuda a manter o site no ar.</h3>
-              <p>O site é gratuito e sem anúncios. O servidor e o domínio são pagos por quem mantém o projeto.</p>
-            </div>
-            <a className="btn btn-primario" href="#doacao">Fazer uma doação via Pix</a>
-          </aside>
-        )}
+        <ModalDoacao
+          aberto={!!pedido}
+          arquivo={pedido === 'zip' ? 'o ZIP' : pedido === 'xlsx' ? 'a planilha' : 'o CSV'}
+          aoFechar={() => setPedido(null)}
+          aoContinuar={() => { const t = pedido; setPedido(null); if (t) void exportar(t); }}
+        />
       </div>
     </section>
   );

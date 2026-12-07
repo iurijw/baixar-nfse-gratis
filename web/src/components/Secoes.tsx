@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { PIX, REPOSITORIO } from '../config';
+import { PixCartao } from './Pix';
 import { Check } from '../App';
 import * as mem from '../lib/armazenamento';
 import { baixar } from '../lib/exportar';
@@ -180,31 +181,18 @@ function Perguntas() {
 }
 
 function Doacao() {
-  const [copiado, setCopiado] = useState(false);
-  const tem = !!PIX.copiaECola || !!PIX.chave;
   return (
     <section className="secao secao-doacao" id="doacao" aria-labelledby="t-doacao">
       <div className="wrap doacao">
         <div>
           <p className="sobretitulo">Doação via Pix</p>
           <h2 id="t-doacao">O site é grátis. Um Pix de qualquer valor paga o servidor</h2>
-          <p className="lead">Não há anúncios nem plano pago. As doações cobrem o servidor que conversa com o Ambiente Nacional e o domínio.</p>
-          {tem ? (
-            <div className="pix-acoes">
-              <button type="button" className="btn btn-primario" onClick={() => { void navigator.clipboard.writeText(PIX.copiaECola || PIX.chave); setCopiado(true); setTimeout(() => setCopiado(false), 2500); }}>
-                {copiado ? 'Código copiado' : 'Copiar código Pix'}
-              </button>
-              {PIX.chave && <span className="quieto">Chave: <span className="mono">{PIX.chave}</span></span>}
-            </div>
-          ) : (
-            <p className="quieto">A chave Pix para doações é publicada aqui em breve.</p>
-          )}
+          <p className="lead">
+            Não há anúncios nem plano pago. O servidor que conversa com o Ambiente Nacional custa cerca de {PIX.custoAnual} por ano,
+            e são as doações que pagam essa conta. Você escolhe o valor no app do banco.
+          </p>
         </div>
-        {tem && PIX.qrCode && (
-          <div className="pix-qr">
-            <img src={PIX.qrCode} alt="QR Code do Pix para doação" width="220" height="220" />
-          </div>
-        )}
+        <PixCartao />
       </div>
     </section>
   );
