@@ -88,6 +88,31 @@ async def saude() -> dict[str, Any]:
     }
 
 
+# Números públicos servidos daqui, com cópia em memória por 1 minuto: cada visita ao site não vira uma
+# requisição ao Worker do contador (o plano grátis do Cloudflare tem 100 mil por dia na conta toda).
+NUMEROS_CACHE_S = 60
+_numeros: dict[str, Any] = {"dados": None, "em": 0.0}
+_numeros_trava = asyncio.Lock()
+
+
+@app.get("/api/numeros")
+async def numeros() -> Response:
+    async with _numeros_trava:
+        if _numeros["dados"] is None or time.monotonic() - _numeros["em"] > NUMEROS_CACHE_S:
+            try:
+                async with httpx.AsyncClient(timeout=5) as http:
+                    r = await http.get(config.METRICAS_URL)
+                r.raise_for_status()
+                j = r.json()
+                _numeros["dados"] = {"consultas": int(j["consultas"]), "notas": int(j["notas"])}
+            except (httpx.HTTPError, ValueError, KeyError, TypeError):
+                log.warning("contador público indisponível")
+            _numeros["em"] = time.monotonic()  # falhou: tenta de novo só daqui a 1 minuto
+    if _numeros["dados"] is None:
+        return JSONResponse({"erro": "indisponível"}, status_code=503, headers={"Cache-Control": "no-store"})
+    return JSONResponse(_numeros["dados"], headers={"Cache-Control": f"public, max-age={NUMEROS_CACHE_S}"})
+
+
 async def _turnstile_ok(token: str, ip: str | None) -> bool:
     if not config.TURNSTILE_SECRET:
         return True

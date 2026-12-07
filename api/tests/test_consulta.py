@@ -195,3 +195,23 @@ def test_conexao_que_cai_sempre_vira_erro_para_retomar(cliente, pfx, nfse_xml):
     app.state.transport = httpx.MockTransport(AdnQueDerruba({0: [_item(1, nfse_xml)]}, falhas=99))
     _, linhas = _consultar(cliente, pfx, pdf="false")
     assert linhas[-1]["t"] == "erro" and linhas[-1]["erro"]["tipo"] == "indisponivel"
+
+
+def test_numeros_guarda_por_um_minuto(cliente, monkeypatch):
+    from baixar import app as modulo
+
+    chamadas = []
+    real = httpx.AsyncClient
+
+    def falso(*a, **kw):
+        def resp(req):
+            chamadas.append(req.url)
+            return httpx.Response(200, json={"consultas": 3, "notas": 40})
+        return real(transport=httpx.MockTransport(resp))
+
+    monkeypatch.setattr(modulo.httpx, "AsyncClient", falso)
+    monkeypatch.setitem(modulo._numeros, "dados", None)
+    for _ in range(3):
+        r = cliente.get("/api/numeros")
+        assert r.json() == {"consultas": 3, "notas": 40}
+    assert len(chamadas) == 1

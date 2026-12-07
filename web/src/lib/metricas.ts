@@ -11,7 +11,7 @@ let pedido: Promise<Metricas | null> | null = null;
 export function useMetricas(): Metricas | null {
   const [m, setM] = useState<Metricas | null>(null);
   useEffect(() => {
-    pedido ??= fetch('/api/metricas')
+    pedido ??= fetch('/api/numeros')
       .then((r) => (r.ok ? r.json() : null))
       .then((j) => (j && typeof j.notas === 'number' && typeof j.consultas === 'number' ? (j as Metricas) : null))
       .catch(() => null);
