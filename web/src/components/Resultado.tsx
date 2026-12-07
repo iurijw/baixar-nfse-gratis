@@ -1,13 +1,13 @@
 import { useDeferredValue, useMemo, useState } from 'react';
 import type { Resultado as Res } from '../lib/useConsulta';
 import { baixar, gerarCsv, gerarPlanilha, gerarZip, nomeZip, type Empresas } from '../lib/exportar';
-import { dataBr, moeda, numero } from '../lib/formatar';
+import { avisoRetencao, dataBr, moeda, numero } from '../lib/formatar';
 import { mascarar, mascararDoc } from '../lib/cnpj';
 import type { Nota, Resumo } from '../lib/tipos';
 
 type Aba = 'todas' | 'emitida' | 'recebida' | 'canceladas';
 type CampoData = 'emissao' | 'competencia' | 'processamento';
-type Coluna = 'numero' | 'emissao' | 'competencia' | 'processamento' | 'papel' | 'outro' | 'empresa' | 'valor' | 'iss' | 'situacao';
+type Coluna = 'numero' | 'emissao' | 'competencia' | 'processamento' | 'papel' | 'outro' | 'empresa' | 'valor' | 'liquido' | 'iss' | 'situacao';
 type Ordem = { col: Coluna; dir: 1 | -1 };
 
 const ABAS: Array<[Aba, string]> = [
@@ -36,9 +36,10 @@ interface Filtros {
   retido: '' | 'sim' | 'nao';
   valorMin: string;
   valorMax: string;
+  aviso: '' | 'sim' | 'nao';
 }
 
-const VAZIO: Filtros = { aba: 'todas', busca: '', campoData: 'emissao', de: '', ate: '', empresa: '', municipio: '', servico: '', retido: '', valorMin: '', valorMax: '' };
+const VAZIO: Filtros = { aba: 'todas', busca: '', campoData: 'emissao', de: '', ate: '', empresa: '', municipio: '', servico: '', retido: '', valorMin: '', valorMax: '', aviso: '' };
 
 const outro = (r: Resumo) => (r.papel === 'emitida' ? [r.tomador_nome, r.tomador_doc] : [r.prestador_nome, r.prestador_doc]);
 const dia = (iso: string | null | undefined) => (iso ? iso.slice(0, 10) : '');
@@ -59,6 +60,7 @@ function filtrar(notas: Nota[], f: Filtros, busca: string): Nota[] {
     if (f.municipio && r.municipio_incidencia !== f.municipio) return false;
     if (f.servico && r.codigo_servico !== f.servico) return false;
     if (f.retido && r.iss_retido !== (f.retido === 'sim')) return false;
+    if (f.aviso && !!avisoRetencao(r) !== (f.aviso === 'sim')) return false;
     if (!Number.isNaN(vMin) && (r.valor_servico ?? 0) < vMin) return false;
     if (!Number.isNaN(vMax) && (r.valor_servico ?? 0) > vMax) return false;
     if (!b) return true;
@@ -79,6 +81,7 @@ function chave(n: Nota, col: Coluna, nomes: Empresas): string | number {
     case 'outro': return (outro(r)[0] ?? '').toLowerCase();
     case 'empresa': return (nomes.get(n.cnpj) ?? n.cnpj).toLowerCase();
     case 'valor': return r.valor_servico ?? 0;
+    case 'liquido': return r.valor_liquido ?? r.valor_servico ?? 0;
     case 'iss': return r.valor_iss ?? 0;
     case 'situacao': return r.situacao;
   }
@@ -136,8 +139,9 @@ export function Resultado({ res, rodando }: { res: Res; rodando: boolean }) {
   const filtradas = useMemo(() => filtrar(res.notas, f, buscaAdiada), [res.notas, f, buscaAdiada]);
   const ordenadas = useMemo(() => ordenar(filtradas, ordem, nomes), [filtradas, ordem, nomes]);
   const contagem = useMemo(() => {
-    const c = { todas: res.notas.length, emitida: 0, recebida: 0, canceladas: 0 };
+    const c = { todas: res.notas.length, emitida: 0, recebida: 0, canceladas: 0, avisos: 0 };
     for (const n of res.notas) {
+      if (avisoRetencao(n.resumo)) c.avisos++;
       if (n.resumo.situacao !== 'autorizada') c.canceladas++;
       if (n.resumo.papel === 'emitida') c.emitida++;
       if (n.resumo.papel === 'recebida') c.recebida++;
@@ -173,6 +177,7 @@ export function Resultado({ res, rodando }: { res: Res; rodando: boolean }) {
   if (f.de || f.ate) ativos.push(['de', `${DATAS.find(([k]) => k === f.campoData)![1]} ${f.de ? `de ${dataBr(f.de)}` : ''} ${f.ate ? `até ${dataBr(f.ate)}` : ''}`.trim()]);
   if (f.municipio) ativos.push(['municipio', f.municipio]);
   if (f.servico) ativos.push(['servico', `Serviço ${f.servico}`]);
+  if (f.aviso) ativos.push(['aviso', f.aviso === 'sim' ? 'Só com aviso de retenção' : 'Sem aviso de retenção']);
   if (f.retido) ativos.push(['retido', f.retido === 'sim' ? 'ISS retido' : 'ISS não retido']);
   if (f.valorMin || f.valorMax) ativos.push(['valorMin', `Valor ${f.valorMin ? `≥ ${f.valorMin}` : ''} ${f.valorMax ? `≤ ${f.valorMax}` : ''}`.trim()]);
   const tirar = (k: keyof Filtros) => {
@@ -245,7 +250,13 @@ export function Resultado({ res, rodando }: { res: Res; rodando: boolean }) {
         <dl className="totais">
           <div><dt>Valor dos serviços</dt><dd>{moeda(totais.valor)}</dd></div>
           <div><dt>ISS</dt><dd>{moeda(totais.iss)}</dd></div>
-          <div><dt>Retenções</dt><dd>{moeda(totais.retido)}</dd></div>
+          <div><dt>Retenções</dt><dd>{moeda(totais.retido)}</dd>
+            {contagem.avisos > 0 && (
+              <button type="button" className="atalho-aviso" onClick={() => { mudar('aviso', 'sim'); setMaisFiltros(true); }}>
+                {numero(contagem.avisos)} {contagem.avisos === 1 ? 'nota com aviso' : 'notas com aviso'}
+              </button>
+            )}
+          </div>
           <div><dt>Canceladas ou substituídas</dt><dd>{numero(contagem.canceladas)}</dd></div>
         </dl>
 
@@ -308,6 +319,14 @@ export function Resultado({ res, rodando }: { res: Res; rodando: boolean }) {
               </label>
             )}
             <label className="filtro">
+              <span>Aviso de retenção</span>
+              <select value={f.aviso} onChange={(e) => mudar('aviso', e.target.value as Filtros['aviso'])}>
+                <option value="">Tanto faz</option>
+                <option value="sim">Só com aviso ({numero(contagem.avisos)})</option>
+                <option value="nao">Só sem aviso</option>
+              </select>
+            </label>
+            <label className="filtro">
               <span>ISS retido</span>
               <select value={f.retido} onChange={(e) => mudar('retido', e.target.value as Filtros['retido'])}>
                 <option value="">Tanto faz</option>
@@ -347,6 +366,7 @@ export function Resultado({ res, rodando }: { res: Res; rodando: boolean }) {
                 {cab('outro', 'Cliente ou prestador')}
                 {varias && cab('empresa', 'Empresa consultada')}
                 {cab('valor', 'Valor', true)}
+                {cab('liquido', 'Líquido', true)}
                 {cab('iss', 'ISS', true)}
                 {cab('situacao', 'Situação')}
               </tr>
@@ -355,14 +375,19 @@ export function Resultado({ res, rodando }: { res: Res; rodando: boolean }) {
               {ordenadas.slice(0, limite).map((n) => {
                 const r = n.resumo;
                 const o = outro(r);
+                const aviso = avisoRetencao(r);
                 return (
-                  <tr key={`${n.cnpj}:${n.chave}`} className={r.situacao !== 'autorizada' ? 'riscada' : ''}>
+                  <tr key={`${n.cnpj}:${n.chave}`} className={`${r.situacao !== 'autorizada' ? 'riscada' : ''}${aviso ? ' com-aviso' : ''}`}>
                     <td className="mono">{r.numero}</td>
                     <Datas r={r} />
                     <td><span className={`tag tag-${r.papel}`}>{PAPEL[r.papel]}</span></td>
                     <td className="cel-outro"><span className="cel-nome">{o[0] || '—'}</span><span className="quieto mono">{mascararDoc(o[1])}</span></td>
                     {varias && <td className="cel-empresa"><span className="cel-nome">{nomes.get(n.cnpj) || '—'}</span><span className="quieto mono">{mascarar(n.cnpj)}</span></td>}
-                    <td className="num valor">{moeda(r.valor_servico)}</td>
+                    <td className="num valor">
+                      {moeda(r.valor_servico)}
+                      {aviso && <span className="aviso-retencao" title={aviso.detalhe}><span aria-hidden="true">!</span>{aviso.titulo}</span>}
+                    </td>
+                    <td className={`num${aviso ? ' liquido-difere' : ''}`}>{moeda(r.valor_liquido ?? r.valor_servico)}</td>
                     <td className="num">{r.valor_iss ? moeda(r.valor_iss) : '—'}{r.iss_retido && <span className="quieto"> retido</span>}</td>
                     <td className="sit">
                       <span className={`sit-${r.situacao}`}>{SITUACAO[r.situacao]}</span>

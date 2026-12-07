@@ -33,3 +33,19 @@ export function hojeArquivo(): string {
   const p = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
+
+export interface Aviso {
+  titulo: string;
+  detalhe: string;
+}
+
+/** Nota que pede atenção na conferência: líquido diferente do bruto ou IRRF informado. */
+export function avisoRetencao(r: { valor_servico: number | null; valor_liquido: number | null; retencao_irrf: number | null; total_retido: number | null }): Aviso | null {
+  const partes: string[] = [];
+  if (r.retencao_irrf && r.retencao_irrf > 0) partes.push(`IRRF ${moeda(r.retencao_irrf)}`);
+  const difere = r.valor_servico != null && r.valor_liquido != null && Math.abs(r.valor_servico - r.valor_liquido) >= 0.005;
+  if (difere) partes.push(`líquido ${moeda(r.valor_liquido)} de ${moeda(r.valor_servico)}`);
+  if (!partes.length) return null;
+  const titulo = r.retencao_irrf && r.retencao_irrf > 0 ? 'IRRF retido' : (r.total_retido ?? 0) > 0 ? 'Com retenção' : 'Líquido ≠ bruto';
+  return { titulo, detalhe: partes.join(' · ') };
+}

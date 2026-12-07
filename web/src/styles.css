@@ -442,3 +442,18 @@ button, input, select { font: inherit; color: inherit; }
 @keyframes onda { from { clip-path: circle(0% at 100% 0%); } to { clip-path: circle(150% at 100% 0%); } }
 .resultado .wrap { max-width: 1440px; }
 .duas > *, .hero-grade > * { min-width: 0; }
+
+/* --- aviso de retenção ----------------------------------------------------------------------------- */
+:root { --alerta: #c2410c; --alerta-claro: #fff1e6; }
+:root[data-tema="escuro"] { --alerta: #fb923c; --alerta-claro: #3a1d0a; }
+.tabela tr.com-aviso td:first-child { box-shadow: inset 3px 0 0 var(--alerta); }
+.tabela tr.com-aviso { background: color-mix(in srgb, var(--alerta-claro) 55%, transparent); }
+.tabela tr.com-aviso:hover { background: var(--alerta-claro); }
+.aviso-retencao { display: flex; align-items: center; gap: 5px; width: max-content; margin: 5px 0 0 auto; padding: 2px 9px 2px 3px; border-radius: 999px; background: var(--alerta); color: #fff; font-size: 0.6875rem; font-weight: 650; letter-spacing: .01em; cursor: help; box-shadow: 0 0 0 0 color-mix(in srgb, var(--alerta) 45%, transparent); animation: alerta-pulso 2.4s var(--ease) 3; }
+:root[data-tema="escuro"] .aviso-retencao { color: #1c0d03; }
+.aviso-retencao > span { display: grid; place-items: center; width: 15px; height: 15px; border-radius: 999px; background: rgba(255,255,255,.25); font-weight: 800; font-size: 0.625rem; }
+@keyframes alerta-pulso { 60% { box-shadow: 0 0 0 6px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
+.liquido-difere { color: var(--alerta); font-weight: 650; }
+.atalho-aviso { margin-top: 8px; border: 0; padding: 3px 10px; border-radius: 999px; background: var(--alerta); color: #fff; font-size: var(--t-label); font-weight: 600; cursor: pointer; transition: transform var(--dur) var(--ease); }
+:root[data-tema="escuro"] .atalho-aviso { color: #1c0d03; }
+.atalho-aviso:hover { transform: translateY(-1px); }

@@ -90,10 +90,27 @@ def resumir(doc: NFSeDoc, cnpj_consulta: str) -> dict[str, Any]:
         "retencao_inss": _num(d("valores/trib/tribFed/vRetCP")),
         "valor_pis": _num(d("valores/trib/tribFed/piscofins/vPis")),
         "valor_cofins": _num(d("valores/trib/tribFed/piscofins/vCofins")),
-        "total_retido": _num(doc.t("valores/vTotalRet")),
+        "total_retido": _retido_efetivo(doc),
+        "total_retido_nota": _num(doc.t("valores/vTotalRet")),
         "valor_liquido": _num(doc.t("valores/vLiq")),
         "valor_ibs": _num(_qualquer(doc, "vIBSTot")),
         "valor_cbs": _num(_qualquer(doc, "vCBS")),
         "simples_nacional": d("prest/regTrib/opSimpNac") in ("2", "3"),
         "situacao": "autorizada",
     }
+
+
+def _retido_efetivo(doc: NFSeDoc) -> float | None:
+    """Retenções que de fato saem do valor: serviço − descontos − líquido.
+
+    O ``vTotalRet`` da nota nem sempre bate com isso: há prefeituras (ex.: notas de Campinas que chegam pelo
+    convênio) que preenchem ali o ISS próprio, não retido, e o líquido continua igual ao bruto. O ``vLiq`` é o
+    que o tomador paga, então é a referência. Sem ``vLiq``, fica o ``vTotalRet``.
+    """
+    d = doc.dps
+    serv = _num(d("valores/vServPrest/vServ"))
+    liq = _num(doc.t("valores/vLiq"))
+    if serv is None or liq is None:
+        return _num(doc.t("valores/vTotalRet"))
+    desc = (_num(d("valores/vDescCondIncond/vDescIncond")) or 0) + (_num(d("valores/vDescCondIncond/vDescCond")) or 0)
+    return max(0.0, round(serv - desc - liq, 2))

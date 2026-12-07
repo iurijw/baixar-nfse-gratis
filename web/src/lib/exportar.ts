@@ -3,7 +3,7 @@ import { Zip, ZipPassThrough, ZipDeflate, strToU8 } from 'fflate';
 import writeXlsxFile from 'write-excel-file/universal-single-thread';
 import type { Row } from 'write-excel-file/universal-single-thread';
 import type { Ambiente, Evento, Nota } from './tipos';
-import { hojeArquivo } from './formatar';
+import { avisoRetencao, hojeArquivo } from './formatar';
 
 const PASTA: Record<string, string> = { emitida: 'emitidas', recebida: 'recebidas', intermediada: 'intermediadas', outra: 'outras' };
 const SITUACAO: Record<string, string> = { autorizada: 'Autorizada', cancelada: 'Cancelada', substituida: 'Substituída' };
@@ -128,6 +128,7 @@ type Coluna = [string, (n: Nota) => string | number | boolean | null | undefined
 
 const COLUNAS: Coluna[] = [
   ['Situação', (n) => SITUACAO[n.resumo.situacao], 12],
+  ['Aviso', (n) => { const a = avisoRetencao(n.resumo); return a ? `${a.titulo}: ${a.detalhe}` : null; }, 30],
   ['Tipo', (n) => PAPEL[n.resumo.papel], 11],
   ['Número', (n) => (n.resumo.numero ? Number(n.resumo.numero) : null), 10],
   ['Emissão', (n) => n.resumo.emissao?.slice(0, 10), 12],
@@ -154,6 +155,7 @@ const COLUNAS: Coluna[] = [
   ['PIS', (n) => n.resumo.valor_pis, 11, '#,##0.00'],
   ['COFINS', (n) => n.resumo.valor_cofins, 11, '#,##0.00'],
   ['Total retido', (n) => n.resumo.total_retido, 12, '#,##0.00'],
+  ['Total retido informado na nota', (n) => n.resumo.total_retido_nota, 14, '#,##0.00'],
   ['Valor líquido', (n) => n.resumo.valor_liquido, 14, '#,##0.00'],
   ['IBS', (n) => n.resumo.valor_ibs, 11, '#,##0.00'],
   ['CBS', (n) => n.resumo.valor_cbs, 11, '#,##0.00'],

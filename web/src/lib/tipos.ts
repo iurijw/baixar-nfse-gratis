@@ -33,7 +33,10 @@ export interface Resumo {
   retencao_inss: number | null;
   valor_pis: number | null;
   valor_cofins: number | null;
+  /** Retido de fato: serviço − descontos − líquido. */
   total_retido: number | null;
+  /** vTotalRet como veio na nota (algumas prefeituras põem o ISS próprio aqui). */
+  total_retido_nota: number | null;
   valor_liquido: number | null;
   valor_ibs: number | null;
   valor_cbs: number | null;
