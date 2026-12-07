@@ -1,6 +1,7 @@
 import { useDeferredValue, useMemo, useState } from 'react';
 import type { Resultado as Res } from '../lib/useConsulta';
-import { baixar, gerarCsv, gerarPlanilha, gerarZip, nomeZip, type Empresas } from '../lib/exportar';
+import { baixar, gerarCsv, gerarPlanilha, gerarZip, nomeZip, type Empresas, type Progresso } from '../lib/exportar';
+import { OpcoesZipPainel, lerOpcoesZip } from './OpcoesZip';
 import { avisoRetencao, dataBr, moeda, numero } from '../lib/formatar';
 import { mascarar, mascararDoc } from '../lib/cnpj';
 import type { Nota, Resumo } from '../lib/tipos';
@@ -128,6 +129,9 @@ export function Resultado({ res, rodando }: { res: Res; rodando: boolean }) {
   const [limite, setLimite] = useState(100);
   const [gerando, setGerando] = useState<string | null>(null);
   const [pedido, setPedido] = useState<'zip' | 'xlsx' | 'csv' | null>(null);
+  const [opcoesZip, setOpcoesZip] = useState(lerOpcoesZip);
+  const [verOpcoes, setVerOpcoes] = useState(false);
+  const [progresso, setProgresso] = useState<Progresso | null>(null);
   const buscaAdiada = useDeferredValue(f.busca);
   const varias = res.empresas.length > 1;
   const nomes: Empresas = useMemo(() => new Map(res.empresas.map((e) => [e.cnpj, e.nome])), [res.empresas]);
@@ -205,10 +209,11 @@ export function Resultado({ res, rodando }: { res: Res; rodando: boolean }) {
         const eventos = filtrado ? res.eventos.filter((e) => e.chave && chaves.has(`${e.cnpj}:${e.chave}`)) : res.eventos;
         const ultimo = (cnpj: string, ini: number) => Math.max(ini, ...res.notas.filter((n) => n.cnpj === cnpj).map((n) => n.nsu ?? 0),
           ...res.eventos.filter((e) => e.cnpj === cnpj).map((e) => e.nsu ?? 0));
+        setProgresso(null);
         const blob = await gerarZip(lista, eventos, {
           ambiente: res.ambiente,
           empresas: empresas.map((e) => ({ cnpj: e.cnpj, nome: e.nome, nsuInicial: e.nsuInicial, ultimoNsu: Math.max(e.nsu, ultimo(e.cnpj, e.nsuInicial)) })),
-        });
+        }, opcoesZip, setProgresso);
         baixar(blob, nomeZip(empresas.map((e) => e.cnpj)));
       } else if (tipo === 'xlsx') {
         baixar(await gerarPlanilha(lista, multi), `notas_${sufixo}.xlsx`);
@@ -217,6 +222,7 @@ export function Resultado({ res, rodando }: { res: Res; rodando: boolean }) {
       }
     } finally {
       setGerando(null);
+      setProgresso(null);
     }
   }
 
@@ -244,7 +250,12 @@ export function Resultado({ res, rodando }: { res: Res; rodando: boolean }) {
           </div>
           <div className="exportar">
             <button type="button" className="btn btn-primario" disabled={!filtradas.length || !!gerando || rodando} onClick={() => pedir('zip')}>
-              {gerando === 'zip' ? 'Montando o ZIP…' : `Baixar ZIP com XML e PDF${filtrado ? ` (${numero(filtradas.length)})` : ''}`}
+              {gerando === 'zip' ? 'Montando o ZIP…' : `Baixar ZIP com XML${opcoesZip.pdf ? ' e PDF' : ''}${filtrado ? ` (${numero(filtradas.length)})` : ''}`}
+            </button>
+            <button type="button" className={`btn btn-texto botao-opcoes-zip${verOpcoes ? ' aberto' : ''}`} aria-expanded={verOpcoes} aria-controls="opcoes-zip"
+              onClick={() => setVerOpcoes((x) => !x)}>
+              <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M3 6h14M3 10h14M3 14h14" /><circle cx="7" cy="6" r="1.8" fill="var(--superficie)" /><circle cx="13" cy="10" r="1.8" fill="var(--superficie)" /><circle cx="9" cy="14" r="1.8" fill="var(--superficie)" /></svg>
+              Organizar ZIP
             </button>
             <button type="button" className="btn btn-secundario" disabled={!filtradas.length || !!gerando} onClick={() => pedir('xlsx')}>
               {gerando === 'xlsx' ? 'Gerando…' : 'Baixar planilha Excel'}
@@ -252,6 +263,9 @@ export function Resultado({ res, rodando }: { res: Res; rodando: boolean }) {
             <button type="button" className="btn btn-texto" disabled={!filtradas.length || !!gerando} onClick={() => pedir('csv')}>CSV</button>
           </div>
         </header>
+
+        {gerando === 'zip' && <BarraExportacao p={progresso} />}
+        {verOpcoes && <OpcoesZipPainel opcoes={opcoesZip} aoMudar={setOpcoesZip} exemplo={ordenadas[0]} varias={res.empresas.length > 1} />}
 
         <dl className="totais">
           <div><dt>Valor dos serviços</dt><dd>{moeda(totais.valor)}</dd></div>
@@ -418,5 +432,23 @@ export function Resultado({ res, rodando }: { res: Res; rodando: boolean }) {
         />
       </div>
     </section>
+  );
+}
+
+function BarraExportacao({ p }: { p: Progresso | null }) {
+  const pct = !p ? 0 : p.fase === 'pdf' ? (p.feitos / Math.max(1, p.total)) * 90 : 90 + (p.feitos / Math.max(1, p.total)) * 10;
+  const texto = !p ? 'Preparando…'
+    : p.fase === 'pdf' ? `Gerando os PDFs aqui no seu navegador: ${numero(p.feitos)} de ${numero(p.total)}`
+      : 'Compactando o ZIP…';
+  return (
+    <div className="barra-export" role="status" aria-live="polite">
+      <div className="barra-export-topo">
+        <span>{texto}</span>
+        <span className="mono">{Math.floor(pct)}%</span>
+      </div>
+      <div className="barra-export-trilho" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.floor(pct)} aria-label="Progresso da exportação">
+        <div className="barra-export-cheio" style={{ transform: `scaleX(${pct / 100})` }} />
+      </div>
+    </div>
   );
 }

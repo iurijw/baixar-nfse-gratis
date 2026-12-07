@@ -4,6 +4,7 @@ import { PixCartao } from './Pix';
 import { Check } from '../App';
 import * as mem from '../lib/armazenamento';
 import { baixar } from '../lib/exportar';
+import { ArvoreZip } from './ArvoreZip';
 
 export function Paginas() {
   return (
@@ -67,8 +68,8 @@ function Arquivos() {
       <div className="wrap duas">
         <div>
           <p className="sobretitulo">O que vem no ZIP</p>
-          <h2 id="t-arquivos">Pastas por mês, PDF ao lado do XML e uma planilha com tudo</h2>
-          <p className="lead">As emitidas e as recebidas ficam separadas. Notas canceladas saem com a marca d'água no PDF e o XML do cancelamento vai junto.</p>
+          <h2 id="t-arquivos">Do jeito que você organiza: por mês, por tipo ou por cliente</h2>
+          <p className="lead">Escolha como as pastas ficam antes de baixar. Os PDFs são gerados no seu navegador, e as notas canceladas saem com a marca d'água e o XML do cancelamento junto.</p>
           <ul className="lista-check">
             <li><Check /> DANFSe no modelo da NT 008, gerado a partir do XML oficial</li>
             <li><Check /> Planilha com 32 colunas: valores, ISS, retenções, IBS e CBS</li>
@@ -76,24 +77,7 @@ function Arquivos() {
             <li><Check /> Arquivo consulta.json para continuar de onde parou</li>
           </ul>
         </div>
-        <div className="arvore" aria-label="Exemplo do conteúdo do ZIP">
-          <div className="arvore-topo"><span className="ponto" /><span className="ponto" /><span className="ponto" /><span className="mono">nfse_11444777000161_2026-12-06.zip</span></div>
-          <ul className="mono">
-            <li className="pasta">emitidas/</li>
-            <li className="pasta n2">2026-11/</li>
-            <li className="n3"><span className="ext ext-pdf">PDF</span>NFSe_412_11222333000181.pdf</li>
-            <li className="n3"><span className="ext ext-xml">XML</span>NFSe_412_11222333000181.xml</li>
-            <li className="n3"><span className="ext ext-pdf">PDF</span>NFSe_413_45987654000102.pdf</li>
-            <li className="n3"><span className="ext ext-xml">XML</span>NFSe_413_45987654000102.xml</li>
-            <li className="pasta">recebidas/</li>
-            <li className="pasta n2">2026-11/</li>
-            <li className="n3"><span className="ext ext-pdf">PDF</span>NFSe_88_33014556000196.pdf</li>
-            <li className="pasta">eventos/</li>
-            <li className="n2"><span className="ext ext-xml">XML</span>CANCELAMENTO_4205407….xml</li>
-            <li><span className="ext ext-xls">XLS</span>planilha_11444777000161.xlsx</li>
-            <li><span className="ext ext-json">JSON</span>consulta.json</li>
-          </ul>
-        </div>
+        <ArvoreZip />
       </div>
     </section>
   );

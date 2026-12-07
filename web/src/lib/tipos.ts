@@ -51,7 +51,6 @@ export interface Nota {
   chave: string;
   resumo: Resumo;
   xml: Uint8Array;
-  pdf: Uint8Array | null;
 }
 
 export interface Evento {

@@ -36,7 +36,6 @@ export function Ferramenta({ c, sitekey }: { c: Consulta; sitekey: string | null
   const [nsuManual, setNsuManual] = useState('');
   const [periodo, setPeriodo] = useState(() => atalhosPeriodo()[1].valor);
   const periodoOk = !!periodo.de && !!periodo.ate && periodo.de <= periodo.ate;
-  const [pdf, setPdf] = useState(true);
   const [avisar, setAvisar] = useState(false);
   const [token, setToken] = useState<string | null>(null);
   const [tokenVersao, setTokenVersao] = useState(0);
@@ -126,7 +125,7 @@ export function Ferramenta({ c, sitekey }: { c: Consulta; sitekey: string | null
     if (avisar && 'Notification' in window && Notification.permission === 'default') void Notification.requestPermission();
     c.avisar.current = avisar;
     const filtro = inicio === 'periodo' ? { de: periodo.de, ate: periodo.ate } : {};
-    void c.iniciar({ arquivo, senha, ambiente: AMBIENTE, pdf, turnstile: token ?? undefined, ...filtro },
+    void c.iniciar({ arquivo, senha, ambiente: AMBIENTE, turnstile: token ?? undefined, ...filtro },
       cnpjs.map((x) => ({ cnpj: x, nome: nomeDe(x), nsu: nsuDe(x) })));
     setToken(null);
     setTokenVersao((v) => v + 1);
@@ -324,7 +323,6 @@ export function Ferramenta({ c, sitekey }: { c: Consulta; sitekey: string | null
             </div>
           )}
           <div className="marcas">
-            <label className="marca"><input type="checkbox" checked={pdf} onChange={(e) => setPdf(e.target.checked)} /> Gerar o PDF (DANFSe) de cada nota</label>
             {'Notification' in window && (
               <label className="marca"><input type="checkbox" checked={avisar} onChange={(e) => setAvisar(e.target.checked)} /> Avisar quando terminar</label>
             )}

@@ -19,7 +19,6 @@ export interface Pedido {
   cnpjs: string[];
   nsus: number[];
   ambiente: Ambiente;
-  pdf: boolean;
   turnstile?: string;
   /** Período de emissão (AAAA-MM-DD). Começando do NSU 0, o servidor acha o NSU de início sozinho. */
   de?: string;
@@ -41,7 +40,7 @@ export async function consultar(p: Pedido, aoReceber: (e: Evento_) => void, sina
   form.append('cnpj', p.cnpjs.join(','));
   form.append('nsu', p.nsus.join(','));
   form.append('ambiente', p.ambiente);
-  form.append('pdf', String(p.pdf));
+  form.append('pdf', 'false');
   if (p.turnstile) form.append('turnstile', p.turnstile);
   if (p.de) form.append('de', p.de);
   if (p.ate) form.append('ate', p.ate);
@@ -82,7 +81,7 @@ export async function consultar(p: Pedido, aoReceber: (e: Evento_) => void, sina
         const j = JSON.parse(linha);
         if (j.t === 'doc') {
           const resumo = j.resumo as Resumo;
-          aoReceber({ t: 'nota', nota: { cnpj: j.cnpj ?? p.cnpjs[0], nsu: j.nsu, chave: j.chave, resumo, xml: bytes(j.xml)!, pdf: bytes(j.pdf) } });
+          aoReceber({ t: 'nota', nota: { cnpj: j.cnpj ?? p.cnpjs[0], nsu: j.nsu, chave: j.chave, resumo, xml: bytes(j.xml)! } });
         } else if (j.t === 'evento') {
           aoReceber({ t: 'evento', evento: { cnpj: j.cnpj ?? p.cnpjs[0], nsu: j.nsu, chave: j.chave, evento: j.evento,
             situacao: (j.situacao as Situacao | null) ?? null, xml: bytes(j.xml) } });
@@ -101,21 +100,5 @@ export async function consultar(p: Pedido, aoReceber: (e: Evento_) => void, sina
   if (!terminou && !sinal.aborted) {
     aoReceber({ t: 'erro', nsu: null, erro: { tipo: 'rede', resumo: 'A consulta terminou antes do fim.',
       mensagens: [{ descricao: 'O que já chegou continua aqui. Use "Retomar" para continuar de onde parou.' }] } });
-  }
-}
-
-export async function refazerPdf(xml: Uint8Array, marca: Situacao): Promise<Uint8Array | null> {
-  let bin = '';
-  for (let i = 0; i < xml.length; i++) bin += String.fromCharCode(xml[i]);
-  try {
-    const r = await fetch('/api/danfse', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ xml: btoa(bin), marca }),
-    });
-    if (!r.ok) return null;
-    return new Uint8Array(await r.arrayBuffer());
-  } catch {
-    return null;
   }
 }

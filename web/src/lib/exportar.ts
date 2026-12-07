@@ -20,18 +20,72 @@ export function baixar(blob: Blob, nome: string) {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-function mes(n: Nota): string {
-  return (n.resumo.competencia || n.resumo.emissao || '0000-00').slice(0, 7);
-}
-
 function seguro(s: string): string {
   return s.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9._-]+/g, '_').replace(/_+/g, '_').slice(0, 60);
 }
 
-function nomeBase(n: Nota): string {
+function parceiro(n: Nota): [string | null, string | null] {
   const r = n.resumo;
-  const outro = r.papel === 'emitida' ? r.tomador_doc : r.prestador_doc;
-  return seguro(`NFSe_${r.numero ?? 's-n'}_${outro ?? n.chave.slice(-8)}`);
+  return r.papel === 'emitida' ? [r.tomador_nome, r.tomador_doc] : [r.prestador_nome, r.prestador_doc];
+}
+
+export function nomeBase(n: Nota, o: OpcoesZip): string {
+  const r = n.resumo;
+  if (o.nome === 'chave') return seguro(n.chave);
+  const [nome, doc] = parceiro(n);
+  if (o.nome === 'numero-nome') return seguro(`NFSe_${r.numero ?? 's-n'}_${nome ?? doc ?? n.chave.slice(-8)}`);
+  return seguro(`NFSe_${r.numero ?? 's-n'}_${doc ?? n.chave.slice(-8)}`);
+}
+
+export type Organizacao = 'tipo-mes' | 'mes-tipo' | 'mes' | 'parceiro' | 'tipo' | 'plana';
+
+export interface OpcoesZip {
+  organizacao: Organizacao;
+  /** Data que decide o mês da pasta. */
+  data: 'competencia' | 'emissao';
+  nome: 'numero-doc' | 'numero-nome' | 'chave';
+  pdf: boolean;
+  /** XML e PDF em subpastas separadas (xml/ e pdf/) dentro de cada pasta. */
+  separar: boolean;
+  /** Canceladas e substituídas numa pasta à parte. */
+  canceladasAParte: boolean;
+  planilha: boolean;
+}
+
+export const OPCOES_PADRAO: OpcoesZip = {
+  organizacao: 'tipo-mes', data: 'competencia', nome: 'numero-doc', pdf: true, separar: false, canceladasAParte: false, planilha: true,
+};
+
+export const ORGANIZACOES: Array<[Organizacao, string, string]> = [
+  ['tipo-mes', 'Tipo e mês', 'emitidas/2026-08/'],
+  ['mes-tipo', 'Mês e tipo', '2026-08/emitidas/'],
+  ['mes', 'Só por mês', '2026-08/'],
+  ['parceiro', 'Por cliente e fornecedor', 'emitidas/CLIENTE_LTDA/'],
+  ['tipo', 'Só por tipo', 'emitidas/'],
+  ['plana', 'Tudo numa pasta', '/'],
+];
+
+function mesDe(n: Nota, o: OpcoesZip): string {
+  const r = n.resumo;
+  const d = o.data === 'emissao' ? r.emissao || r.competencia : r.competencia || r.emissao;
+  return (d || '0000-00').slice(0, 7);
+}
+
+/** Pasta da nota (sem a da empresa), terminando em "/" ou vazia. */
+export function pastaDaNota(n: Nota, o: OpcoesZip): string {
+  const tipo = PASTA[n.resumo.papel];
+  const mes = mesDe(n, o);
+  const partes: string[] = [];
+  if (o.canceladasAParte && n.resumo.situacao !== 'autorizada') partes.push(n.resumo.situacao === 'cancelada' ? 'canceladas' : 'substituidas');
+  if (o.organizacao === 'tipo-mes') partes.push(tipo, mes);
+  else if (o.organizacao === 'mes-tipo') partes.push(mes, tipo);
+  else if (o.organizacao === 'mes') partes.push(mes);
+  else if (o.organizacao === 'tipo') partes.push(tipo);
+  else if (o.organizacao === 'parceiro') {
+    const [nome, doc] = parceiro(n);
+    partes.push(tipo, seguro(nome ? `${nome}_${doc ?? ''}` : doc ?? 'sem_identificacao'));
+  }
+  return partes.length ? `${partes.join('/')}/` : '';
 }
 
 export interface EmpresaZip {
@@ -53,10 +107,28 @@ function pastaEmpresa(cnpj: string, nome: string | null | undefined) {
   return seguro(nome ? `${cnpj}_${nome}` : cnpj);
 }
 
-export async function gerarZip(notas: Nota[], eventos: Evento[], c: Consulta, comPlanilha = true): Promise<Blob> {
+export type Progresso = { fase: 'pdf' | 'zip'; feitos: number; total: number };
+
+export async function gerarZip(notas: Nota[], eventos: Evento[], c: Consulta, o: OpcoesZip = OPCOES_PADRAO,
+  aoAvancar?: (p: Progresso) => void, sinal?: AbortSignal): Promise<Blob> {
   const varias = c.empresas.length > 1;
   const nomes: Empresas = new Map(c.empresas.map((e) => [e.cnpj, e.nome]));
   const raiz = (cnpj: string) => (varias ? `${pastaEmpresa(cnpj, nomes.get(cnpj))}/` : '');
+
+  // PDFs gerados aqui no navegador, em paralelo, com a marca d'água das canceladas e substituídas
+  let pdfs: Array<Uint8Array | null> = [];
+  if (o.pdf && notas.length) {
+    const { gerarPdfs } = await import('./danfse');
+    aoAvancar?.({ fase: 'pdf', feitos: 0, total: notas.length });
+    pdfs = await gerarPdfs(
+      notas.map((n) => ({ xml: n.xml, marca: n.resumo.situacao === 'autorizada' ? null : n.resumo.situacao })),
+      (feitos, total) => aoAvancar?.({ fase: 'pdf', feitos, total }),
+      sinal,
+    );
+    if (sinal?.aborted) throw new DOMException('cancelado', 'AbortError');
+  }
+  aoAvancar?.({ fase: 'zip', feitos: 0, total: notas.length });
+
   const partes: Uint8Array[] = [];
   let fim!: () => void;
   let falha!: (e: Error) => void;
@@ -79,18 +151,23 @@ export async function gerarZip(notas: Nota[], eventos: Evento[], c: Consulta, co
     f.push(conteudo, true);
   };
 
-  for (const n of notas) {
-    const pasta = `${raiz(n.cnpj)}${PASTA[n.resumo.papel]}/${mes(n)}`;
-    const base = nomeBase(n);
-    add(`${pasta}/${base}.xml`, n.xml, true);
-    if (n.pdf) add(`${pasta}/${base}.pdf`, n.pdf, false);
-    // a cada 200 notas, devolve o controle à página (a barra de progresso continua viva)
-    if (usados.size % 400 === 0) await new Promise((r) => setTimeout(r));
+  for (let i = 0; i < notas.length; i++) {
+    const n = notas[i];
+    const pasta = `${raiz(n.cnpj)}${pastaDaNota(n, o)}`;
+    const base = nomeBase(n, o);
+    add(`${pasta}${o.separar ? 'xml/' : ''}${base}.xml`, n.xml, true);
+    const pdf = pdfs[i];
+    if (pdf) add(`${pasta}${o.separar ? 'pdf/' : ''}${base}.pdf`, pdf, false);
+    // de tempos em tempos devolve o controle à página (a barra de progresso continua viva)
+    if (i % 200 === 199) {
+      aoAvancar?.({ fase: 'zip', feitos: i + 1, total: notas.length });
+      await new Promise((r) => setTimeout(r));
+    }
   }
   for (const e of eventos) {
     if (e.xml) add(`${raiz(e.cnpj)}eventos/${seguro(`${e.evento || 'evento'}_${e.chave ?? e.nsu}`)}.xml`, e.xml, true);
   }
-  if (comPlanilha && notas.length) {
+  if (o.planilha && notas.length) {
     const xlsx = await gerarPlanilha(notas, varias ? nomes : undefined);
     add(`planilha_${varias ? `${c.empresas.length}_empresas` : c.empresas[0].cnpj}.xlsx`, new Uint8Array(await xlsx.arrayBuffer()), false);
   }
@@ -184,6 +261,7 @@ function linhasNotas(notas: Nota[], empresas?: Empresas): Row[] {
 }
 
 function linhasResumo(notas: Nota[], empresas?: Empresas): Row[] {
+  const mes = (n: Nota) => mesDe(n, OPCOES_PADRAO);
   const meses = new Map<string, { e: number; ev: number; r: number; rv: number; c: number }>();
   for (const n of notas) {
     const m = empresas ? `${n.cnpj}\t${mes(n)}` : mes(n);

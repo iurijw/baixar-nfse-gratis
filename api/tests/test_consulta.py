@@ -67,7 +67,7 @@ def test_baixa_notas_e_eventos_em_varias_paginas(cliente, pfx, nfse_xml):
     assert len(docs) == 51
     assert docs[0]["resumo"]["papel"] == "emitida"
     assert docs[0]["resumo"]["valor_servico"] == 490.0
-    assert base64.b64decode(docs[0]["pdf"])[:4] == b"%PDF"
+    assert "pdf" not in docs[0]
     ev = [x for x in linhas if x["t"] == "evento"][0]
     assert ev["situacao"] == "cancelada"
     assert linhas[-1] == {"t": "fim", "cnpj": CNPJ, "motivo": "fim", "nsu": 52, "notas": 51, "eventos": 1}
@@ -79,7 +79,7 @@ def test_sem_pdf(cliente, pfx, nfse_xml):
     app.state.transport = httpx.MockTransport(AdnSimulado({0: [_item(1, nfse_xml)]}))
     _, linhas = _consultar(cliente, pfx, pdf="false")
     doc = [x for x in linhas if x["t"] == "doc"][0]
-    assert doc["pdf"] is None and doc["xml"]
+    assert "pdf" not in doc and doc["xml"]
 
 
 def test_procuracao_recusada_vira_erro_com_dica(cliente, pfx):
@@ -120,11 +120,6 @@ def test_mesma_consulta_em_sequencia_espera(cliente, pfx, monkeypatch):
     assert _consultar(cliente, pfx)[0].status_code == 200
     r, _ = _consultar(cliente, pfx)
     assert r.status_code == 429
-
-
-def test_danfse_cancelada(cliente, nfse_xml):
-    r = cliente.post("/api/danfse", json={"xml": base64.b64encode(nfse_xml).decode(), "marca": "cancelada"})
-    assert r.status_code == 200 and r.content[:4] == b"%PDF"
 
 
 def test_saude(cliente):

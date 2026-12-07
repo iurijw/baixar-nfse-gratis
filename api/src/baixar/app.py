@@ -19,12 +19,10 @@ from typing import Any
 import httpx
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel
 
 from baixar import adn, config, periodo
 from baixar.nfse.certificate import Certificado, CertificadoError
 from baixar.nfse.constants import Ambiente
-from baixar.nfse.danfse.render import gerar_danfse
 from baixar.nfse.xml_reader import NFSeDoc, NfseXmlError
 from baixar.resumo import EVENTOS_CANCELAMENTO, EVENTOS_SUBSTITUICAO, resumir
 
@@ -139,7 +137,7 @@ async def consultar(
     cnpj: str = Form(...),
     nsu: str = Form("0"),
     ambiente: str = Form("producao"),
-    pdf: bool = Form(True),
+    pdf: bool = Form(False),  # ignorado: o PDF agora é gerado no navegador
     turnstile: str = Form(""),
     de: str = Form(""),
     ate: str = Form(""),
@@ -205,13 +203,13 @@ async def consultar(
     info = cert.info
     del cert
     return StreamingResponse(
-        _lote(ctx, amb, list(zip(cnpjs, nsus, strict=True)), pdf, info.titular, recentes, filtro),
+        _lote(ctx, amb, list(zip(cnpjs, nsus, strict=True)), info.titular, recentes, filtro),
         media_type="application/x-ndjson",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
 
 
-async def _lote(ctx, amb: Ambiente, itens: list[tuple[str, int]], com_pdf: bool, titular: str,
+async def _lote(ctx, amb: Ambiente, itens: list[tuple[str, int]], titular: str,
                 recentes: dict[str, int], filtro: tuple[date | None, date | None] | None = None) -> AsyncIterator[bytes]:
     """Fila, depois as empresas uma a uma. Rejeição de uma (ex.: sem procuração) não para as outras."""
     global _na_fila
@@ -241,7 +239,7 @@ async def _lote(ctx, amb: Ambiente, itens: list[tuple[str, int]], com_pdf: bool,
                         "mensagens": []}})
                     continue
                 parar = False
-                async for linha, fatal in _percorrer(http, amb, cnpj, nsu, com_pdf, titular, contagem, filtro):
+                async for linha, fatal in _percorrer(http, amb, cnpj, nsu, titular, contagem, filtro):
                     yield linha
                     parar = parar or fatal
                 if parar:
@@ -257,7 +255,7 @@ async def _lote(ctx, amb: Ambiente, itens: list[tuple[str, int]], com_pdf: bool,
             _somar_metricas(len(itens), contagem[1])
 
 
-async def _percorrer(http, amb: Ambiente, cnpj: str, nsu: int, com_pdf: bool, titular: str,
+async def _percorrer(http, amb: Ambiente, cnpj: str, nsu: int, titular: str,
                      contagem: list[int], filtro: tuple[date | None, date | None] | None = None,
                      ) -> AsyncIterator[tuple[bytes, bool]]:
     """Linhas de uma empresa. O bool diz se o erro impede as próximas (certificado recusado, ADN fora).
@@ -309,11 +307,10 @@ async def _percorrer(http, amb: Ambiente, cnpj: str, nsu: int, com_pdf: bool, ti
                     emissao = (res.get("emissao") or "")[:10]
                     if filtro and emissao and ((de_txt and emissao < de_txt) or (ate_txt and emissao > ate_txt)):
                         continue
-                    pdf_bytes = await asyncio.to_thread(gerar_danfse, d.xml) if com_pdf else None
                     notas += 1
                     contagem[1] += 1
                     yield _linha({"t": "doc", "cnpj": cnpj, "nsu": d.nsu, "chave": d.chave or res["chave"], "resumo": res,
-                                  "xml": _b64(d.xml), "pdf": _b64(pdf_bytes)}), False
+                                  "xml": _b64(d.xml)}), False
                 elif d.tipo == "EVENTO":
                     mes = periodo.mes_da_chave(d.chave)
                     if filtro and mes and ((de_txt and mes < de_txt[:7]) or (ate_txt and mes > ate_txt[:7])):
@@ -370,24 +367,6 @@ def _tipo_evento(xml: bytes | None) -> str | None:
         return None
     m = re.search(rb"<e(\d{6})[\s>]", xml)
     return m.group(1).decode() if m else None
-
-
-class PedidoDanfse(BaseModel):
-    xml: str  # base64
-    marca: str | None = None  # "cancelada" | "substituida"
-
-
-@app.post("/api/danfse")
-async def danfse(p: PedidoDanfse) -> Response:
-    if len(p.xml) > 2_000_000:
-        return _erro(413, "XML grande demais.")
-    try:
-        xml = base64.b64decode(p.xml)
-        pdf = await asyncio.to_thread(gerar_danfse, xml, cancelada=p.marca == "cancelada",
-                                      substituida=p.marca == "substituida")
-    except (ValueError, NfseXmlError) as exc:
-        return _erro(400, f"Não foi possível gerar o PDF: {exc}")
-    return Response(pdf, media_type="application/pdf", headers={"Cache-Control": "no-store"})
 
 
 # --- site estático (web/dist) ---------------------------------------------------------------------

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { consultar, refazerPdf, type Pedido } from './consulta';
+import { consultar, type Pedido } from './consulta';
 import { registrar } from './armazenamento';
 import type { Ambiente, ErroApi, Evento, Nota } from './tipos';
 
@@ -139,14 +139,6 @@ export function useConsulta() {
             if (i !== undefined && ev.evento.situacao) {
               const n = notasRef.current[i];
               n.resumo = { ...n.resumo, situacao: ev.evento.situacao };
-              if (n.pdf) {
-                void refazerPdf(n.xml, ev.evento.situacao).then((pdf) => {
-                  if (pdf) {
-                    n.pdf = pdf;
-                    publicar();
-                  }
-                });
-              }
             }
           } else if (ev.t === 'pagina') {
             const e = emp(ev.cnpj);
