@@ -46,6 +46,9 @@ export interface Alvo {
 
 type Base = Omit<Pedido, 'cnpjs' | 'nsus'>;
 
+/** O título do index.html (o mesmo que o Google mostra), para voltar a ele quando não há consulta. */
+const TITULO = typeof document !== 'undefined' ? document.title : '';
+
 export function useConsulta() {
   const [fase, setFase] = useState<Fase>('parado');
   const [prog, setProg] = useState<Progresso>({ fila: null, paginas: 0, notas: 0, eventos: 0, nsu: 0, inicio: 0, fimMotivo: null, atual: 0 });
@@ -229,7 +232,7 @@ export function useConsulta() {
     const base = 'Baixar NFS-e Grátis';
     if (fase === 'rodando') document.title = `(${prog.notas}) Buscando notas · ${base}`;
     else if (fase === 'pronto') document.title = `${prog.notas} notas prontas · ${base}`;
-    else document.title = `${base}: download de NFS-e em lote`;
+    else document.title = TITULO;
   }, [fase, prog.notas]);
 
   return { fase, prog, erro, res, ultimas, iniciar, parar, retomar, pendentes, limpar, avisar };

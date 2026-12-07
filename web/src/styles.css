@@ -491,3 +491,9 @@ button, input, select { font: inherit; color: inherit; }
   .modal-corpo { padding: 20px; max-height: calc(100dvh - 24px); overflow-y: auto; }
   .modal-topo { flex-direction: column; align-items: flex-start; }
 }
+
+/* conteúdo estático do index.html (antes do React montar, e para buscadores) */
+.estatico { max-width: 760px; margin: 0 auto; padding: 56px var(--borda-lateral) 80px; display: flex; flex-direction: column; gap: 14px; color: var(--tinta-2); }
+.estatico h1 { color: var(--tinta); margin-bottom: 8px; }
+.estatico h2 { font-size: var(--t-h3); color: var(--tinta); margin-top: 18px; }
+.estatico h3 { font-size: 1rem; color: var(--tinta); }

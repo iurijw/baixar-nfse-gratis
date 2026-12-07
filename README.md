@@ -48,6 +48,8 @@ Variáveis da API: `TURNSTILE_SECRET` e `TURNSTILE_SITEKEY` (opcional, anti-rob�
 
 ## Publicação
 
+Imagens de compartilhamento e ícones: `cd web && node scripts/imagens.cjs` (precisa do Playwright). SEO: título, descrição, Open Graph e dados estruturados no `web/index.html`; `robots.txt` e `sitemap.xml` em `web/public/`.
+
 `fly.toml` e `Dockerfile` na raiz. O GitHub Actions roda os testes, publica a imagem em `ghcr.io` e, se existir o
 segredo `FLY_API_TOKEN` (`fly tokens create deploy -a baixar-nfse-gratis`), publica no Fly.io.
 

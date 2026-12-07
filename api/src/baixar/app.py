@@ -306,7 +306,9 @@ if config.WEB_DIST and Path(config.WEB_DIST).is_dir():
             return FileResponse(alvo, headers={"Cache-Control": cache})
         if caminho.startswith("api/"):
             return JSONResponse({"erro": "não encontrado"}, status_code=404)
-        return FileResponse(_dist / "index.html", headers={"Cache-Control": "no-cache"})
+        # O site é uma página só: outro caminho mostra a página, mas com 404 (sem "soft 404" no Google).
+        status = 200 if caminho in ("", "index.html") else 404
+        return FileResponse(_dist / "index.html", status_code=status, headers={"Cache-Control": "no-cache"})
 
 
 def main() -> None:
