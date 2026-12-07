@@ -147,7 +147,7 @@ button, input, select { font: inherit; color: inherit; }
 .hero { position: relative; overflow: clip; padding: clamp(32px, 6vh, 72px) 0 clamp(56px, 9vh, 96px); min-height: calc(100svh - 68px); display: flex; align-items: center; }
 .hero-fundo { position: absolute; inset: 0; mask-image: radial-gradient(120% 90% at 20% 30%, #000 25%, transparent 75%); opacity: .9; }
 .hero-grade { position: relative; display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr); gap: clamp(32px, 5vw, 72px); align-items: center; }
-.hero h1 em { font-family: var(--serifa); font-style: italic; font-weight: 400; letter-spacing: -0.01em; color: var(--mar); padding-right: .04em; }
+.hero .frase em { font-family: var(--serifa); font-style: italic; font-weight: 400; letter-spacing: -0.01em; color: var(--mar); padding-right: .04em; }
 .hero .lead { margin-top: 22px; }
 .hero-fatos { list-style: none; margin: 28px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 10px 22px; font-size: var(--t-small); color: var(--tinta-2); }
 .hero-fatos li { display: inline-flex; align-items: center; gap: 7px; }
@@ -498,12 +498,35 @@ button, input, select { font: inherit; color: inherit; }
 .estatico h2 { font-size: var(--t-h3); color: var(--tinta); margin-top: 18px; }
 .estatico h3 { font-size: 1rem; color: var(--tinta); }
 
-/* --- faixa de uso (topo) -------------------------------------------------------------------------------- */
-.faixa-uso { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 22px; padding: 7px 8px 7px 14px; border: 1px solid var(--linha); border-radius: 999px; background: color-mix(in srgb, var(--superficie) 85%, transparent); backdrop-filter: blur(6px); font: inherit; font-size: var(--t-small); color: var(--tinta-2); cursor: pointer; text-align: left; box-shadow: var(--sombra); transition: border-color var(--dur) var(--ease), transform var(--dur) var(--ease); }
-.faixa-uso:hover { border-color: color-mix(in srgb, var(--pix) 60%, transparent); transform: translateY(-1px); }
-.faixa-uso strong { color: var(--tinta); font-weight: 650; font-variant-numeric: tabular-nums; }
-.faixa-ponto { width: 8px; height: 8px; border-radius: 999px; background: var(--pix); box-shadow: 0 0 0 0 color-mix(in srgb, var(--pix) 55%, transparent); animation: pulsar 2s var(--ease) infinite; }
-.faixa-sep { color: var(--quieto); }
-.faixa-pix { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: color-mix(in srgb, var(--pix) 16%, transparent); color: var(--tinta); font-weight: 600; }
 .modal-numeros { display: flex; flex-wrap: wrap; gap: 8px 20px; padding: 12px 14px; border-radius: var(--r-m); background: color-mix(in srgb, var(--pix) 10%, transparent); font-size: var(--t-small); color: var(--tinta-2); }
 .modal-numeros strong { color: var(--tinta); font-size: 1.125rem; font-variant-numeric: tabular-nums; }
+
+/* --- título rotativo ------------------------------------------------------------------------------------ */
+.frases { display: grid; }
+.frase { grid-area: 1 / 1; margin: 0; font-size: var(--t-h1); line-height: 1.04; letter-spacing: -0.035em; font-weight: 600; text-wrap: balance; color: var(--tinta); }
+.frase.oculta { opacity: 0; pointer-events: none; }
+p.frase.oculta { visibility: hidden; }
+.frase .palavra { display: inline-block; }
+.frase.ativa .palavra { animation: palavra-entra 720ms var(--ease) both; animation-delay: calc(var(--p, 0) * 55ms); }
+.frase.saindo { animation: frase-sai 480ms var(--ease) both; pointer-events: none; }
+@keyframes palavra-entra { from { opacity: 0; transform: translateY(0.35em); filter: blur(8px); } to { opacity: 1; transform: none; filter: none; } }
+@keyframes frase-sai { to { opacity: 0; transform: translateY(-0.22em); filter: blur(6px); } }
+.numero-vivo { display: inline-flex; color: var(--mar); font-variant-numeric: tabular-nums; vertical-align: bottom; }
+.numero-vivo .counter { line-height: 1.04; }
+
+.botao-pix-titulo { position: relative; overflow: hidden; display: inline-flex; align-items: center; gap: 0.35em; vertical-align: 0.12em; font: inherit; font-size: 0.42em; font-weight: 650; letter-spacing: -0.01em; padding: 0.42em 0.95em 0.42em 0.7em; border: 0; border-radius: 999px; cursor: pointer; color: #04241f; background: linear-gradient(135deg, #5fe0d0, var(--pix) 55%, #1f9c8f); box-shadow: 0 10px 28px -10px color-mix(in srgb, var(--pix) 85%, transparent), inset 0 1px 0 rgba(255,255,255,.35); animation: pix-chama 3.2s var(--ease) 1.2s infinite; transition: transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease); }
+.botao-pix-titulo .pix-logo { color: #04241f; width: 1.05em; height: 1.05em; }
+.botao-pix-titulo:hover { transform: translateY(-2px) scale(1.04); animation-play-state: paused; box-shadow: 0 16px 34px -12px color-mix(in srgb, var(--pix) 95%, transparent), inset 0 1px 0 rgba(255,255,255,.35); }
+.botao-pix-titulo:active { transform: scale(0.97); }
+.botao-pix-brilho { position: absolute; inset: 0; background: linear-gradient(105deg, transparent 35%, rgba(255,255,255,.55) 50%, transparent 65%); transform: translateX(-120%); animation: pix-brilho 3.2s var(--ease) infinite; pointer-events: none; }
+@keyframes pix-brilho { 0%, 55% { transform: translateX(-120%); } 85%, 100% { transform: translateX(120%); } }
+@keyframes pix-chama { 0%, 70%, 100% { transform: none; } 76% { transform: rotate(-4deg) scale(1.05); } 82% { transform: rotate(3deg) scale(1.05); } 88% { transform: none; } }
+
+.frases-marcas { display: flex; gap: 6px; margin-top: 20px; }
+.frase-marca { position: relative; width: 34px; height: 16px; padding: 0; border: 0; background: transparent; cursor: pointer; }
+.frase-marca::before { content: ''; position: absolute; left: 0; right: 0; top: 6px; height: 4px; border-radius: 999px; background: var(--linha-forte); }
+.frase-marca span { position: absolute; left: 0; top: 6px; height: 4px; width: 0; border-radius: 999px; background: var(--mar); }
+.frase-marca.ativa span { animation: marca-enche var(--dur-frase, 7s) linear forwards; }
+.frase-marca.ativa.parada span { animation-play-state: paused; }
+.frase-marca:hover::before { background: var(--quieto); }
+@keyframes marca-enche { to { width: 100%; } }

@@ -107,28 +107,3 @@ export function ModalDoacao({ aberto, arquivo, aoContinuar, aoFechar }: { aberto
     </dialog>
   );
 }
-
-/** Faixa do topo: quanto o site já entregou e o convite para o Pix. Sem números ainda, fica só o convite. */
-export function FaixaUso() {
-  const m = useMetricas();
-  const [aberto, setAberto] = useState(false);
-  const comNumeros = !!m && m.consultas > 0;
-  return (
-    <>
-      <button type="button" className="faixa-uso entra" style={{ '--i': 0 } as React.CSSProperties} onClick={() => setAberto(true)}>
-        <span className="faixa-ponto" aria-hidden="true" />
-        {comNumeros ? (
-          <>
-            <span><strong>{numero(m.notas)}</strong> notas baixadas</span>
-            <span className="faixa-sep" aria-hidden="true">·</span>
-            <span><strong>{numero(m.consultas)}</strong> consultas</span>
-          </>
-        ) : (
-          <span>Grátis, sem anúncios, mantido por doações</span>
-        )}
-        <span className="faixa-pix"><PixLogo tamanho={14} /> Ajude com um Pix</span>
-      </button>
-      <ModalDoacao aberto={aberto} aoFechar={() => setAberto(false)} />
-    </>
-  );
-}
