@@ -98,13 +98,19 @@ export function importar(texto: string): number {
         : e;
       n++;
     }
-  } else if (j?.cnpj && typeof j.ultimo_nsu === 'number') {
+  } else if (j?.origem === 'baixarnfsegratis.com' && (Array.isArray(j.empresas) || j.cnpj)) {
+    // consulta.json de dentro do ZIP: uma empresa (antigo) ou a lista de empresas do lote
     const amb: Ambiente = j.ambiente === 'homologacao' ? 'homologacao' : 'producao';
-    const atual = d.empresas[j.cnpj] ?? { cnpj: j.cnpj, nome: j.nome ?? null, ultimoNsu: {}, ultimaConsulta: 0, notas: 0 };
-    atual.ultimoNsu[amb] = Math.max(atual.ultimoNsu[amb] ?? 0, j.ultimo_nsu);
-    atual.ultimaConsulta = Math.max(atual.ultimaConsulta, Date.parse(j.consultado_em) || Date.now());
-    d.empresas[j.cnpj] = atual;
-    n = 1;
+    const lista: Array<{ cnpj: string; nome?: string | null; ultimo_nsu: number }> = Array.isArray(j.empresas) ? j.empresas : [j];
+    for (const e of lista) {
+      if (!e?.cnpj || typeof e.ultimo_nsu !== 'number') continue;
+      const atual = d.empresas[e.cnpj] ?? { cnpj: e.cnpj, nome: e.nome ?? null, ultimoNsu: {}, ultimaConsulta: 0, notas: 0 };
+      atual.ultimoNsu[amb] = Math.max(atual.ultimoNsu[amb] ?? 0, e.ultimo_nsu);
+      atual.ultimaConsulta = Math.max(atual.ultimaConsulta, Date.parse(j.consultado_em) || Date.now());
+      d.empresas[e.cnpj] = atual;
+      n++;
+    }
+    if (!n) throw new Error('Arquivo não reconhecido.');
   } else {
     throw new Error('Arquivo não reconhecido.');
   }

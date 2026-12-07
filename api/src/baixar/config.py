@@ -21,6 +21,7 @@ TURNSTILE_SITEKEY = os.environ.get("TURNSTILE_SITEKEY", "")
 MAX_CONSULTAS = int(os.environ.get("BAIXAR_MAX_CONSULTAS", "4"))
 # Páginas de 50 documentos por consulta (200 = 10.000 documentos); depois o usuário continua do NSU.
 MAX_PAGINAS = int(os.environ.get("BAIXAR_MAX_PAGINAS", "200"))
+MAX_CNPJS_LOTE = int(os.environ.get("BAIXAR_MAX_CNPJS", "30"))
 # Pausa entre páginas do ADN, em segundos (o ADN não documenta limite; na NF-e há "consumo indevido").
 PAUSA_PAGINAS = float(os.environ.get("BAIXAR_PAUSA", "1.0"))
 # Intervalo mínimo entre consultas que começam do mesmo NSU para o mesmo CNPJ (só em memória).

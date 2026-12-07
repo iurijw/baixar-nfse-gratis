@@ -3,18 +3,20 @@ import type { Ambiente, ErroApi, Evento, Nota, Resumo, Situacao } from './tipos'
 
 export type Evento_ =
   | { t: 'fila'; posicao: number }
-  | { t: 'inicio'; nsu: number; titular: string }
+  | { t: 'empresa'; cnpj: string; indice: number; total: number; nsu: number }
+  | { t: 'inicio'; cnpj?: string; nsu: number; titular: string }
   | { t: 'nota'; nota: Nota }
   | { t: 'evento'; evento: Evento }
-  | { t: 'pagina'; pagina: number; nsu: number; documentos: number; notas: number; eventos: number }
-  | { t: 'fim'; motivo: 'fim' | 'limite'; nsu: number; notas: number; eventos: number }
-  | { t: 'erro'; nsu: number | null; erro: ErroApi };
+  | { t: 'pagina'; cnpj?: string; pagina: number; nsu: number; documentos: number; notas: number; eventos: number }
+  | { t: 'fim'; cnpj?: string; motivo: 'fim' | 'limite'; nsu: number; notas: number; eventos: number }
+  | { t: 'erro'; cnpj?: string; nsu: number | null; erro: ErroApi };
 
 export interface Pedido {
   arquivo: File;
   senha: string;
-  cnpj: string;
-  nsu: number;
+  /** Uma empresa, ou várias quando o certificado é procurador delas. */
+  cnpjs: string[];
+  nsus: number[];
   ambiente: Ambiente;
   pdf: boolean;
   turnstile?: string;
@@ -32,8 +34,8 @@ export async function consultar(p: Pedido, aoReceber: (e: Evento_) => void, sina
   const form = new FormData();
   form.append('certificado', p.arquivo);
   form.append('senha', p.senha);
-  form.append('cnpj', p.cnpj);
-  form.append('nsu', String(p.nsu));
+  form.append('cnpj', p.cnpjs.join(','));
+  form.append('nsu', p.nsus.join(','));
   form.append('ambiente', p.ambiente);
   form.append('pdf', String(p.pdf));
   if (p.turnstile) form.append('turnstile', p.turnstile);
@@ -74,9 +76,9 @@ export async function consultar(p: Pedido, aoReceber: (e: Evento_) => void, sina
         const j = JSON.parse(linha);
         if (j.t === 'doc') {
           const resumo = j.resumo as Resumo;
-          aoReceber({ t: 'nota', nota: { nsu: j.nsu, chave: j.chave, resumo, xml: bytes(j.xml)!, pdf: bytes(j.pdf) } });
+          aoReceber({ t: 'nota', nota: { cnpj: j.cnpj ?? p.cnpjs[0], nsu: j.nsu, chave: j.chave, resumo, xml: bytes(j.xml)!, pdf: bytes(j.pdf) } });
         } else if (j.t === 'evento') {
-          aoReceber({ t: 'evento', evento: { nsu: j.nsu, chave: j.chave, evento: j.evento,
+          aoReceber({ t: 'evento', evento: { cnpj: j.cnpj ?? p.cnpjs[0], nsu: j.nsu, chave: j.chave, evento: j.evento,
             situacao: (j.situacao as Situacao | null) ?? null, xml: bytes(j.xml) } });
         } else {
           if (j.t === 'fim' || j.t === 'erro') terminou = true;

@@ -1,11 +1,14 @@
 import { useDeferredValue, useMemo, useState } from 'react';
 import type { Resultado as Res } from '../lib/useConsulta';
-import { baixar, gerarCsv, gerarPlanilha, gerarZip, nomeZip } from '../lib/exportar';
+import { baixar, gerarCsv, gerarPlanilha, gerarZip, nomeZip, type Empresas } from '../lib/exportar';
 import { dataBr, moeda, numero } from '../lib/formatar';
 import { mascarar, mascararDoc } from '../lib/cnpj';
-import type { Nota } from '../lib/tipos';
+import type { Nota, Resumo } from '../lib/tipos';
 
 type Aba = 'todas' | 'emitida' | 'recebida' | 'canceladas';
+type CampoData = 'emissao' | 'competencia' | 'processamento';
+type Coluna = 'numero' | 'emissao' | 'competencia' | 'processamento' | 'papel' | 'outro' | 'empresa' | 'valor' | 'iss' | 'situacao';
+type Ordem = { col: Coluna; dir: 1 | -1 };
 
 const ABAS: Array<[Aba, string]> = [
   ['todas', 'Todas'],
@@ -13,16 +16,51 @@ const ABAS: Array<[Aba, string]> = [
   ['recebida', 'Recebidas'],
   ['canceladas', 'Canceladas'],
 ];
+const DATAS: Array<[CampoData, string]> = [
+  ['emissao', 'Emissão'],
+  ['competencia', 'Competência'],
+  ['processamento', 'Processamento'],
+];
+const PAPEL: Record<string, string> = { emitida: 'Emitida', recebida: 'Recebida', intermediada: 'Intermediada', outra: 'Outra' };
+const SITUACAO: Record<string, string> = { autorizada: 'Autorizada', cancelada: 'Cancelada', substituida: 'Substituída' };
 
-function filtrar(notas: Nota[], aba: Aba, busca: string, de: string, ate: string): Nota[] {
+interface Filtros {
+  aba: Aba;
+  busca: string;
+  campoData: CampoData;
+  de: string;
+  ate: string;
+  empresa: string;
+  municipio: string;
+  servico: string;
+  retido: '' | 'sim' | 'nao';
+  valorMin: string;
+  valorMax: string;
+}
+
+const VAZIO: Filtros = { aba: 'todas', busca: '', campoData: 'emissao', de: '', ate: '', empresa: '', municipio: '', servico: '', retido: '', valorMin: '', valorMax: '' };
+
+const outro = (r: Resumo) => (r.papel === 'emitida' ? [r.tomador_nome, r.tomador_doc] : [r.prestador_nome, r.prestador_doc]);
+const dia = (iso: string | null | undefined) => (iso ? iso.slice(0, 10) : '');
+const valorNum = (s: string) => (s.trim() ? Number(s.replace(/\./g, '').replace(',', '.')) : NaN);
+
+function filtrar(notas: Nota[], f: Filtros, busca: string): Nota[] {
   const b = busca.trim().toLowerCase();
   const bDig = b.replace(/\D/g, '');
+  const vMin = valorNum(f.valorMin);
+  const vMax = valorNum(f.valorMax);
   return notas.filter((n) => {
     const r = n.resumo;
-    if (aba === 'canceladas' ? r.situacao === 'autorizada' : aba !== 'todas' && r.papel !== aba) return false;
-    const m = (r.competencia || r.emissao || '').slice(0, 7);
-    if (de && m < de) return false;
-    if (ate && m > ate) return false;
+    if (f.aba === 'canceladas' ? r.situacao === 'autorizada' : f.aba !== 'todas' && r.papel !== f.aba) return false;
+    if (f.empresa && n.cnpj !== f.empresa) return false;
+    const d = dia(r[f.campoData]);
+    if (f.de && (!d || d < f.de)) return false;
+    if (f.ate && (!d || d > f.ate)) return false;
+    if (f.municipio && r.municipio_incidencia !== f.municipio) return false;
+    if (f.servico && r.codigo_servico !== f.servico) return false;
+    if (f.retido && r.iss_retido !== (f.retido === 'sim')) return false;
+    if (!Number.isNaN(vMin) && (r.valor_servico ?? 0) < vMin) return false;
+    if (!Number.isNaN(vMax) && (r.valor_servico ?? 0) > vMax) return false;
     if (!b) return true;
     const texto = `${r.numero} ${r.tomador_nome} ${r.prestador_nome} ${r.descricao} ${r.servico}`.toLowerCase();
     if (texto.includes(b)) return true;
@@ -30,17 +68,73 @@ function filtrar(notas: Nota[], aba: Aba, busca: string, de: string, ate: string
   });
 }
 
+function chave(n: Nota, col: Coluna, nomes: Empresas): string | number {
+  const r = n.resumo;
+  switch (col) {
+    case 'numero': return Number(r.numero) || 0;
+    case 'emissao': return r.emissao ?? '';
+    case 'competencia': return r.competencia ?? '';
+    case 'processamento': return r.processamento ?? '';
+    case 'papel': return r.papel;
+    case 'outro': return (outro(r)[0] ?? '').toLowerCase();
+    case 'empresa': return (nomes.get(n.cnpj) ?? n.cnpj).toLowerCase();
+    case 'valor': return r.valor_servico ?? 0;
+    case 'iss': return r.valor_iss ?? 0;
+    case 'situacao': return r.situacao;
+  }
+}
+
+function ordenar(notas: Nota[], o: Ordem, nomes: Empresas): Nota[] {
+  return [...notas].sort((a, b) => {
+    const x = chave(a, o.col, nomes);
+    const y = chave(b, o.col, nomes);
+    if (x === y) return (a.nsu ?? 0) - (b.nsu ?? 0);
+    return (x < y ? -1 : 1) * o.dir;
+  });
+}
+
+/** Diferença de dias entre duas datas ISO (só a parte da data). */
+function dias(a: string | null, b: string | null): number | null {
+  if (!a || !b) return null;
+  return Math.round((Date.parse(dia(b)) - Date.parse(dia(a))) / 86_400_000);
+}
+
+function Datas({ r }: { r: Resumo }) {
+  const compOutroMes = !!r.competencia && !!r.emissao && r.competencia.slice(0, 7) !== r.emissao.slice(0, 7);
+  const atraso = dias(r.emissao, r.processamento);
+  return (
+    <>
+      <td className="data">{dataBr(r.emissao)}</td>
+      <td className="data">
+        {dataBr(r.competencia)}
+        {compOutroMes && <span className="indicador indicador-mes" title="A competência é de um mês diferente da emissão">outro mês</span>}
+      </td>
+      <td className="data">
+        {dataBr(r.processamento)}
+        {atraso != null && atraso > 0 && <span className="indicador" title="Dias entre a emissão e o processamento no Ambiente Nacional">+{atraso} d</span>}
+      </td>
+    </>
+  );
+}
+
 export function Resultado({ res, rodando }: { res: Res; rodando: boolean }) {
-  const [aba, setAba] = useState<Aba>('todas');
-  const [busca, setBusca] = useState('');
-  const [de, setDe] = useState('');
-  const [ate, setAte] = useState('');
+  const [f, setF] = useState<Filtros>(VAZIO);
+  const [ordem, setOrdem] = useState<Ordem>({ col: 'emissao', dir: -1 });
+  const [maisFiltros, setMaisFiltros] = useState(false);
   const [limite, setLimite] = useState(100);
   const [gerando, setGerando] = useState<string | null>(null);
   const [baixou, setBaixou] = useState(false);
-  const buscaAdiada = useDeferredValue(busca);
+  const buscaAdiada = useDeferredValue(f.busca);
+  const varias = res.empresas.length > 1;
+  const nomes: Empresas = useMemo(() => new Map(res.empresas.map((e) => [e.cnpj, e.nome])), [res.empresas]);
 
-  const filtradas = useMemo(() => filtrar(res.notas, aba, buscaAdiada, de, ate), [res.notas, aba, buscaAdiada, de, ate]);
+  const mudar = <K extends keyof Filtros>(k: K, v: Filtros[K]) => {
+    setF((x) => ({ ...x, [k]: v }));
+    setLimite(100);
+  };
+
+  const filtradas = useMemo(() => filtrar(res.notas, f, buscaAdiada), [res.notas, f, buscaAdiada]);
+  const ordenadas = useMemo(() => ordenar(filtradas, ordem, nomes), [filtradas, ordem, nomes]);
   const contagem = useMemo(() => {
     const c = { todas: res.notas.length, emitida: 0, recebida: 0, canceladas: 0 };
     for (const n of res.notas) {
@@ -60,21 +154,54 @@ export function Resultado({ res, rodando }: { res: Res; rodando: boolean }) {
     }
     return { valor, iss, retido };
   }, [filtradas]);
-  const meses = useMemo(() => [...new Set(res.notas.map((n) => (n.resumo.competencia || n.resumo.emissao || '').slice(0, 7)).filter(Boolean))].sort(), [res.notas]);
+  const opcoes = useMemo(() => {
+    const mun = new Map<string, number>();
+    const srv = new Map<string, string>();
+    for (const n of res.notas) {
+      const r = n.resumo;
+      if (r.municipio_incidencia) mun.set(r.municipio_incidencia, (mun.get(r.municipio_incidencia) ?? 0) + 1);
+      if (r.codigo_servico && !srv.has(r.codigo_servico)) srv.set(r.codigo_servico, r.servico ?? '');
+    }
+    return {
+      municipios: [...mun.keys()].sort((a, b) => a.localeCompare(b, 'pt-BR')),
+      servicos: [...srv.entries()].sort(([a], [b]) => a.localeCompare(b)),
+    };
+  }, [res.notas]);
+
+  const ativos: Array<[keyof Filtros, string]> = [];
+  if (f.empresa) ativos.push(['empresa', nomes.get(f.empresa) || mascarar(f.empresa)]);
+  if (f.de || f.ate) ativos.push(['de', `${DATAS.find(([k]) => k === f.campoData)![1]} ${f.de ? `de ${dataBr(f.de)}` : ''} ${f.ate ? `até ${dataBr(f.ate)}` : ''}`.trim()]);
+  if (f.municipio) ativos.push(['municipio', f.municipio]);
+  if (f.servico) ativos.push(['servico', `Serviço ${f.servico}`]);
+  if (f.retido) ativos.push(['retido', f.retido === 'sim' ? 'ISS retido' : 'ISS não retido']);
+  if (f.valorMin || f.valorMax) ativos.push(['valorMin', `Valor ${f.valorMin ? `≥ ${f.valorMin}` : ''} ${f.valorMax ? `≤ ${f.valorMax}` : ''}`.trim()]);
+  const tirar = (k: keyof Filtros) => {
+    setF((x) => ({ ...x, ...(k === 'de' ? { de: '', ate: '' } : k === 'valorMin' ? { valorMin: '', valorMax: '' } : { [k]: VAZIO[k] }) }));
+  };
   const filtrado = filtradas.length !== res.notas.length;
-  const ultimoNsu = Math.max(res.nsuInicial, ...res.notas.map((n) => n.nsu ?? 0), ...res.eventos.map((e) => e.nsu ?? 0));
 
   async function exportar(tipo: 'zip' | 'xlsx' | 'csv') {
     setGerando(tipo);
     try {
+      const lista = ordenadas;
+      const cnpjsNaLista = new Set(lista.map((n) => n.cnpj));
+      const empresas = res.empresas.filter((e) => cnpjsNaLista.has(e.cnpj) || !filtrado);
+      const multi = empresas.length > 1 ? new Map(empresas.map((e) => [e.cnpj, e.nome])) : undefined;
+      const sufixo = empresas.length > 1 ? `${empresas.length}_empresas` : (empresas[0]?.cnpj ?? res.cnpj);
       if (tipo === 'zip') {
-        const chaves = new Set(filtradas.map((n) => n.chave));
-        const eventos = filtrado ? res.eventos.filter((e) => e.chave && chaves.has(e.chave)) : res.eventos;
-        baixar(await gerarZip(filtradas, eventos, { cnpj: res.cnpj, nome: res.nome, ambiente: res.ambiente, nsuInicial: res.nsuInicial, ultimoNsu }), nomeZip(res.cnpj));
+        const chaves = new Set(lista.map((n) => `${n.cnpj}:${n.chave}`));
+        const eventos = filtrado ? res.eventos.filter((e) => e.chave && chaves.has(`${e.cnpj}:${e.chave}`)) : res.eventos;
+        const ultimo = (cnpj: string, ini: number) => Math.max(ini, ...res.notas.filter((n) => n.cnpj === cnpj).map((n) => n.nsu ?? 0),
+          ...res.eventos.filter((e) => e.cnpj === cnpj).map((e) => e.nsu ?? 0));
+        const blob = await gerarZip(lista, eventos, {
+          ambiente: res.ambiente,
+          empresas: empresas.map((e) => ({ cnpj: e.cnpj, nome: e.nome, nsuInicial: e.nsuInicial, ultimoNsu: Math.max(e.nsu, ultimo(e.cnpj, e.nsuInicial)) })),
+        });
+        baixar(blob, nomeZip(empresas.map((e) => e.cnpj)));
       } else if (tipo === 'xlsx') {
-        baixar(await gerarPlanilha(filtradas), `notas_${res.cnpj}.xlsx`);
+        baixar(await gerarPlanilha(lista, multi), `notas_${sufixo}.xlsx`);
       } else {
-        baixar(gerarCsv(filtradas), `notas_${res.cnpj}.csv`);
+        baixar(gerarCsv(lista, multi), `notas_${sufixo}.csv`);
       }
       setBaixou(true);
     } finally {
@@ -82,12 +209,26 @@ export function Resultado({ res, rodando }: { res: Res; rodando: boolean }) {
     }
   }
 
+  const cab = (col: Coluna, texto: string, num = false) => {
+    const ativo = ordem.col === col;
+    return (
+      <th className={num ? 'num' : ''} aria-sort={ativo ? (ordem.dir === 1 ? 'ascending' : 'descending') : 'none'}>
+        <button type="button" className={`ordenar${ativo ? ' ativo' : ''}`} onClick={() => setOrdem((o) => ({ col, dir: o.col === col ? (o.dir === 1 ? -1 : 1) : (num || col.match(/emissao|competencia|processamento/) ? -1 : 1) }))}>
+          {texto}
+          <svg className={`seta${ativo && ordem.dir === 1 ? ' sobe' : ''}`} viewBox="0 0 10 10" width="9" height="9" aria-hidden="true"><path d="M5 8L1.5 3.5h7z" fill="currentColor" /></svg>
+        </button>
+      </th>
+    );
+  };
+
   return (
     <section className="resultado" id="resultado" aria-labelledby="titulo-resultado">
       <div className="wrap">
         <header className="resultado-topo">
           <div>
-            <p className="sobretitulo">{res.nome || 'Notas da empresa'} · <span className="mono">{mascarar(res.cnpj)}</span></p>
+            <p className="sobretitulo">
+              {varias ? `${res.empresas.length} empresas consultadas` : <>{res.nome || 'Notas da empresa'} · <span className="mono">{mascarar(res.cnpj)}</span></>}
+            </p>
             <h2 id="titulo-resultado">{numero(res.notas.length)} {res.notas.length === 1 ? 'nota encontrada' : 'notas encontradas'}</h2>
           </div>
           <div className="exportar">
@@ -111,47 +252,120 @@ export function Resultado({ res, rodando }: { res: Res; rodando: boolean }) {
         <div className="filtros">
           <div className="abas" role="tablist">
             {ABAS.map(([k, t]) => (
-              <button key={k} type="button" role="tab" aria-selected={aba === k} className={aba === k ? 'ativa' : ''} onClick={() => { setAba(k); setLimite(100); }}>
+              <button key={k} type="button" role="tab" aria-selected={f.aba === k} className={f.aba === k ? 'ativa' : ''} onClick={() => mudar('aba', k)}>
                 {t} <span className="aba-n">{numero(contagem[k])}</span>
               </button>
             ))}
           </div>
           <div className="filtros-campos">
-            <input type="search" placeholder="Buscar cliente, número, CNPJ" value={busca} onChange={(e) => setBusca(e.target.value)} aria-label="Buscar nas notas" />
-            {meses.length > 1 && (
-              <>
-                <select value={de} onChange={(e) => setDe(e.target.value)} aria-label="Competência a partir de">
-                  <option value="">De</option>
-                  {meses.map((m) => <option key={m} value={m}>{m.slice(5)}/{m.slice(0, 4)}</option>)}
-                </select>
-                <select value={ate} onChange={(e) => setAte(e.target.value)} aria-label="Competência até">
-                  <option value="">Até</option>
-                  {meses.map((m) => <option key={m} value={m}>{m.slice(5)}/{m.slice(0, 4)}</option>)}
-                </select>
-              </>
-            )}
+            <input type="search" placeholder="Buscar cliente, número, CNPJ" value={f.busca} onChange={(e) => mudar('busca', e.target.value)} aria-label="Buscar nas notas" />
+            <button type="button" className={`btn btn-secundario btn-filtros${maisFiltros ? ' aberto' : ''}`} aria-expanded={maisFiltros} aria-controls="painel-filtros" onClick={() => setMaisFiltros((x) => !x)}>
+              <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><path d="M3 5h14M6 10h8M8.5 15h3" /></svg>
+              Filtros{ativos.length ? ` (${ativos.length})` : ''}
+            </button>
           </div>
         </div>
+
+        {maisFiltros && (
+          <div className="painel-filtros" id="painel-filtros">
+            <fieldset className="filtro filtro-periodo">
+              <legend>Período por</legend>
+              <div className="segmentos" role="radiogroup" aria-label="Data usada no período">
+                {DATAS.map(([k, t]) => (
+                  <button key={k} type="button" role="radio" aria-checked={f.campoData === k} className={f.campoData === k ? 'ativo' : ''} onClick={() => mudar('campoData', k)}>{t}</button>
+                ))}
+              </div>
+              <div className="filtro-linha">
+                <label>De <input type="date" value={f.de} onChange={(e) => mudar('de', e.target.value)} /></label>
+                <label>Até <input type="date" value={f.ate} min={f.de || undefined} onChange={(e) => mudar('ate', e.target.value)} /></label>
+              </div>
+            </fieldset>
+            {varias && (
+              <label className="filtro">
+                <span>Empresa consultada</span>
+                <select value={f.empresa} onChange={(e) => mudar('empresa', e.target.value)}>
+                  <option value="">Todas ({res.empresas.length})</option>
+                  {res.empresas.map((e) => <option key={e.cnpj} value={e.cnpj}>{e.nome || mascarar(e.cnpj)} · {numero(e.notas)}</option>)}
+                </select>
+              </label>
+            )}
+            {opcoes.municipios.length > 1 && (
+              <label className="filtro">
+                <span>Município de incidência</span>
+                <select value={f.municipio} onChange={(e) => mudar('municipio', e.target.value)}>
+                  <option value="">Todos</option>
+                  {opcoes.municipios.map((m) => <option key={m} value={m}>{m}</option>)}
+                </select>
+              </label>
+            )}
+            {opcoes.servicos.length > 1 && (
+              <label className="filtro">
+                <span>Código do serviço</span>
+                <select value={f.servico} onChange={(e) => mudar('servico', e.target.value)}>
+                  <option value="">Todos</option>
+                  {opcoes.servicos.map(([c, d]) => <option key={c} value={c}>{c}{d ? ` · ${d.slice(0, 50)}` : ''}</option>)}
+                </select>
+              </label>
+            )}
+            <label className="filtro">
+              <span>ISS retido</span>
+              <select value={f.retido} onChange={(e) => mudar('retido', e.target.value as Filtros['retido'])}>
+                <option value="">Tanto faz</option>
+                <option value="sim">Só retido</option>
+                <option value="nao">Só não retido</option>
+              </select>
+            </label>
+            <div className="filtro">
+              <span>Valor do serviço (R$)</span>
+              <div className="filtro-linha">
+                <input inputMode="decimal" placeholder="mínimo" value={f.valorMin} onChange={(e) => mudar('valorMin', e.target.value.replace(/[^\d.,]/g, ''))} aria-label="Valor mínimo" />
+                <input inputMode="decimal" placeholder="máximo" value={f.valorMax} onChange={(e) => mudar('valorMax', e.target.value.replace(/[^\d.,]/g, ''))} aria-label="Valor máximo" />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {ativos.length > 0 && (
+          <div className="filtros-ativos" aria-label="Filtros ativos">
+            {ativos.map(([k, t]) => (
+              <button key={k} type="button" className="chip chip-ativo" onClick={() => tirar(k)} aria-label={`Tirar filtro ${t}`}>{t} <span aria-hidden="true">×</span></button>
+            ))}
+            <button type="button" className="link" onClick={() => setF((x) => ({ ...VAZIO, aba: x.aba, busca: x.busca }))}>Limpar filtros</button>
+            <span className="quieto">{numero(filtradas.length)} de {numero(res.notas.length)} notas</span>
+          </div>
+        )}
 
         <div className="tabela-wrap">
           <table className="tabela">
             <thead>
-              <tr><th>Número</th><th>Emissão</th><th>Tipo</th><th>Cliente ou prestador</th><th className="num">Valor</th><th className="num">ISS</th><th>Situação</th></tr>
+              <tr>
+                {cab('numero', 'Número')}
+                {cab('emissao', 'Emissão')}
+                {cab('competencia', 'Competência')}
+                {cab('processamento', 'Processamento')}
+                {cab('papel', 'Tipo')}
+                {cab('outro', 'Cliente ou prestador')}
+                {varias && cab('empresa', 'Empresa consultada')}
+                {cab('valor', 'Valor', true)}
+                {cab('iss', 'ISS', true)}
+                {cab('situacao', 'Situação')}
+              </tr>
             </thead>
             <tbody>
-              {filtradas.slice(0, limite).map((n) => {
+              {ordenadas.slice(0, limite).map((n) => {
                 const r = n.resumo;
-                const outro = r.papel === 'emitida' ? [r.tomador_nome, r.tomador_doc] : [r.prestador_nome, r.prestador_doc];
+                const o = outro(r);
                 return (
-                  <tr key={n.chave} className={r.situacao !== 'autorizada' ? 'riscada' : ''}>
+                  <tr key={`${n.cnpj}:${n.chave}`} className={r.situacao !== 'autorizada' ? 'riscada' : ''}>
                     <td className="mono">{r.numero}</td>
-                    <td>{dataBr(r.emissao)}</td>
-                    <td><span className={`tag tag-${r.papel}`}>{r.papel === 'emitida' ? 'Emitida' : r.papel === 'recebida' ? 'Recebida' : r.papel === 'intermediada' ? 'Intermediada' : 'Outra'}</span></td>
-                    <td><span className="cel-nome">{outro[0] || '—'}</span><span className="quieto mono">{mascararDoc(outro[1])}</span></td>
-                    <td className="num">{moeda(r.valor_servico)}</td>
+                    <Datas r={r} />
+                    <td><span className={`tag tag-${r.papel}`}>{PAPEL[r.papel]}</span></td>
+                    <td className="cel-outro"><span className="cel-nome">{o[0] || '—'}</span><span className="quieto mono">{mascararDoc(o[1])}</span></td>
+                    {varias && <td className="cel-empresa"><span className="cel-nome">{nomes.get(n.cnpj) || '—'}</span><span className="quieto mono">{mascarar(n.cnpj)}</span></td>}
+                    <td className="num valor">{moeda(r.valor_servico)}</td>
                     <td className="num">{r.valor_iss ? moeda(r.valor_iss) : '—'}{r.iss_retido && <span className="quieto"> retido</span>}</td>
-                    <td>
-                      {r.situacao === 'autorizada' ? 'Autorizada' : r.situacao === 'cancelada' ? 'Cancelada' : 'Substituída'}
+                    <td className="sit">
+                      <span className={`sit-${r.situacao}`}>{SITUACAO[r.situacao]}</span>
                       <a className="consulta-publica" href={`https://www.nfse.gov.br/ConsultaPublica/?tpc=1&chave=${n.chave}`} target="_blank" rel="noreferrer noopener" aria-label={`Consulta pública da nota ${r.numero}`}>↗</a>
                     </td>
                   </tr>
@@ -159,17 +373,17 @@ export function Resultado({ res, rodando }: { res: Res; rodando: boolean }) {
               })}
             </tbody>
           </table>
-          {!filtradas.length && <p className="vazio">{res.notas.length ? 'Nenhuma nota com esses filtros.' : rodando ? 'As notas aparecem aqui assim que chegam.' : 'O Ambiente Nacional não devolveu notas para este CNPJ a partir deste NSU.'}</p>}
+          {!filtradas.length && <p className="vazio">{res.notas.length ? 'Nenhuma nota com esses filtros.' : rodando ? 'As notas aparecem aqui assim que chegam.' : 'O Ambiente Nacional não devolveu notas a partir deste NSU.'}</p>}
         </div>
-        {filtradas.length > limite && (
-          <button type="button" className="btn btn-texto mais" onClick={() => setLimite((l) => l + 300)}>Mostrar mais {numero(Math.min(300, filtradas.length - limite))} notas</button>
+        {ordenadas.length > limite && (
+          <button type="button" className="btn btn-texto mais" onClick={() => setLimite((l) => l + 300)}>Mostrar mais {numero(Math.min(300, ordenadas.length - limite))} notas</button>
         )}
 
         {baixou && (
           <aside className="obrigado" aria-label="Doação">
             <div>
               <h3>Economizou um tempo? Um Pix ajuda a manter o site no ar.</h3>
-              <p className="quieto">O site é gratuito e sem anúncios. O servidor e o domínio são pagos por quem mantém o projeto.</p>
+              <p>O site é gratuito e sem anúncios. O servidor e o domínio são pagos por quem mantém o projeto.</p>
             </div>
             <a className="btn btn-primario" href="#doacao">Fazer uma doação via Pix</a>
           </aside>

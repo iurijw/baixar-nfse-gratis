@@ -150,10 +150,10 @@ function BotoesMemoria() {
 
 const PERGUNTAS: Array<[string, React.ReactNode]> = [
   ['Quais notas aparecem?', 'Todas as NFS-e do padrão nacional em que o CNPJ aparece: as que a empresa emitiu, as que recebeu como tomadora e as intermediadas, com os eventos de cancelamento e substituição. Notas de prefeituras que ainda usam sistema próprio e não enviam ao Ambiente Nacional não aparecem.'],
-  ['Sou contador. Posso baixar as notas dos meus clientes?', 'Sim, com o seu certificado, se cada cliente tiver cadastrado uma procuração para você no Emissor Nacional ou no e-CAC. Sem procuração, o Ambiente Nacional recusa com o código E2245 e o site mostra como resolver.'],
+  ['Sou contador. Posso baixar as notas dos meus clientes?', 'Sim, com o seu certificado, se cada cliente tiver cadastrado uma procuração para você no Emissor Nacional ou no e-CAC. Dá para colar a lista de CNPJs (até 30) e buscar todos de uma vez: o ZIP sai com uma pasta por empresa e a planilha com a coluna da empresa. Sem procuração, o Ambiente Nacional recusa aquele CNPJ com o código E2245, o site mostra como resolver e segue para os outros.'],
   ['O que é NSU e preciso saber o meu?', 'NSU é o número de ordem de cada documento na distribuição do Ambiente Nacional. Você não precisa saber: o site guarda neste navegador o último NSU de cada empresa e, na próxima vez, oferece buscar só as notas novas. O ZIP também leva um consulta.json que, arrastado para o site, retoma de onde parou.'],
   ['Funciona com certificado A3 (token ou cartão)?', 'Não. O A3 não sai do token, e o site precisa do arquivo .pfx ou .p12 do A1.'],
-  ['Quantas notas dá para baixar?', 'Até 10.000 documentos por consulta (200 páginas de 50). Se houver mais, o botão "Buscar as próximas" continua do ponto em que parou.'],
+  ['Quantas notas dá para baixar?', 'Até 10.000 documentos por empresa a cada consulta (200 páginas de 50). Se houver mais, o botão "Buscar as próximas" continua do ponto em que parou.'],
   ['Por que demora alguns minutos?', 'O Ambiente Nacional entrega 50 documentos por vez, e o site espera um segundo entre uma página e outra para não sobrecarregar o serviço público e não ter o acesso bloqueado.'],
   ['É de graça mesmo?', 'Sim, sem cadastro, sem limite de uso e sem anúncios. Quem quiser ajudar a pagar o servidor pode fazer uma doação via Pix.'],
 ];

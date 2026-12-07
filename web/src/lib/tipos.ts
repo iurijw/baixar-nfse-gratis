@@ -42,6 +42,8 @@ export interface Resumo {
 }
 
 export interface Nota {
+  /** Empresa consultada (o CNPJ da consulta, não o do prestador). */
+  cnpj: string;
   nsu: number | null;
   chave: string;
   resumo: Resumo;
@@ -50,6 +52,7 @@ export interface Nota {
 }
 
 export interface Evento {
+  cnpj: string;
   nsu: number | null;
   chave: string | null;
   evento: string;

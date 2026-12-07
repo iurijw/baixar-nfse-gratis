@@ -5,11 +5,13 @@ import { Resultado } from './components/Resultado';
 import { Paginas } from './components/Secoes';
 import { useConsulta } from './lib/useConsulta';
 import { REPOSITORIO } from './config';
+import { useTema } from './lib/tema';
 
 export default function App() {
   const c = useConsulta();
   const [saude, setSaude] = useState<{ turnstile: string | null; commit: string; versao: string } | null>(null);
   const [menu, setMenu] = useState(false);
+  const { tema, alternar } = useTema();
 
   useEffect(() => {
     fetch('/api/saude')
@@ -38,6 +40,13 @@ export default function App() {
             <a href="#perguntas">Perguntas</a>
             <a href={REPOSITORIO} target="_blank" rel="noreferrer noopener">Código aberto</a>
           </nav>
+          <button type="button" className="tema-botao" onClick={alternar} aria-label={tema === 'escuro' ? 'Usar tema claro' : 'Usar tema escuro'} title={tema === 'escuro' ? 'Tema claro' : 'Tema escuro'}>
+            {tema === 'escuro' ? (
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><circle cx="12" cy="12" r="4.2" /><path d="M12 2.5v2.2M12 19.3v2.2M4.6 4.6l1.6 1.6M17.8 17.8l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.6 19.4l1.6-1.6M17.8 6.2l1.6-1.6" /></svg>
+            ) : (
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M20.2 14.6A8.4 8.4 0 0 1 9.4 3.8a8.4 8.4 0 1 0 10.8 10.8Z" /></svg>
+            )}
+          </button>
           <a className="btn btn-primario btn-nav" href="#ferramenta">Baixar minhas notas</a>
           <button type="button" className="menu-botao" aria-expanded={menu} aria-label={menu ? 'Fechar menu' : 'Abrir menu'} onClick={() => setMenu((m) => !m)}>
             <span /><span />
@@ -58,7 +67,7 @@ export default function App() {
       <main>
         <section className="hero" data-enter>
           <div className="hero-fundo" aria-hidden="true">
-            <DotGrid dotSize={3} gap={22} baseColor="#d9d4c7" activeColor="#0b6e4f" proximity={140} fade={0.6} opacity={0.9} intro />
+            <DotGrid key={tema} dotSize={3} gap={22} baseColor={tema === 'escuro' ? '#1a3048' : '#c9d6e2'} activeColor={tema === 'escuro' ? '#5cb8ef' : '#0b4a7a'} proximity={140} fade={0.6} opacity={0.9} intro />
           </div>
           <div className="wrap hero-grade">
             <div className="hero-texto">

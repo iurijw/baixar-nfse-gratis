@@ -10,6 +10,7 @@ import { Turnstile } from './Turnstile';
 
 type Consulta = ReturnType<typeof useConsulta>;
 type Passo = 1 | 2 | 3;
+const MAX_EMPRESAS = 30;
 
 const AMBIENTE: Ambiente =
   typeof location !== 'undefined' && new URLSearchParams(location.search).get('ambiente') === 'homologacao'
@@ -27,7 +28,8 @@ export function Ferramenta({ c, sitekey }: { c: Consulta; sitekey: string | null
 
   const [modo, setModo] = useState<'proprio' | 'procurador'>('proprio');
   const [cnpjDigitado, setCnpjDigitado] = useState('');
-  const [nome, setNome] = useState<string | null>(null);
+  const [selecionadas, setSelecionadas] = useState<string[]>([]);
+  const [nomes, setNomes] = useState<Record<string, string | null>>({});
   const [recentes, setRecentes] = useState(mem.empresas());
 
   const [inicio, setInicio] = useState<'novas' | 'tudo' | 'nsu'>('tudo');
@@ -44,29 +46,47 @@ export function Ferramenta({ c, sitekey }: { c: Consulta; sitekey: string | null
     return () => window.removeEventListener('bnfse:empresas', f);
   }, []);
 
-  const cnpj = modo === 'proprio' ? (info?.cnpj ?? '') : limpar(cnpjDigitado);
-  const cnpjOk = valido(cnpj);
-  const salva = cnpjOk ? recentes.find((e) => e.cnpj === cnpj) : undefined;
-  const nsuSalvo = salva?.ultimoNsu[AMBIENTE];
+  const cnpjs = modo === 'proprio' ? (info?.cnpj ? [info.cnpj] : []) : selecionadas;
+  const cnpjOk = cnpjs.length > 0;
+  const varias = cnpjs.length > 1;
+  const cnpj = cnpjs[0] ?? '';
+  const salvas = useMemo(() => new Map(recentes.map((e) => [e.cnpj, e])), [recentes]);
+  const nomeDe = (c: string) => salvas.get(c)?.apelido || salvas.get(c)?.nome || nomes[c] || (modo === 'proprio' && c === info?.cnpj ? info.titular : null);
+  const comNsu = cnpjs.filter((c) => salvas.get(c)?.ultimoNsu[AMBIENTE] != null);
+  const salva = salvas.get(cnpj);
+  const nsuSalvo = varias ? undefined : salva?.ultimoNsu[AMBIENTE];
+  const nome = nomeDe(cnpj);
+  const digitado = limpar(cnpjDigitado);
 
   useEffect(() => {
-    setInicio(nsuSalvo ? 'novas' : 'tudo');
-  }, [cnpj, nsuSalvo]);
+    setInicio(comNsu.length ? 'novas' : 'tudo');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cnpjs.join(','), comNsu.length]);
 
+  // Nome das empresas pela BrasilAPI, uma por vez, só das que o navegador ainda não conhece.
   useEffect(() => {
-    if (!cnpjOk) {
-      setNome(null);
-      return;
-    }
-    if (salva?.nome) {
-      setNome(salva.nome);
-      return;
-    }
-    if (modo === 'proprio' && info) setNome(info.titular);
+    const faltam = cnpjs.filter((c) => !(c in nomes) && !salvas.get(c)?.nome);
+    if (!faltam.length) return;
     const ac = new AbortController();
-    void nomeDaEmpresa(cnpj, ac.signal).then((n) => n && setNome(n));
+    void (async () => {
+      for (const c of faltam.slice(0, 12)) {
+        const n = await nomeDaEmpresa(c, ac.signal);
+        if (ac.signal.aborted) return;
+        setNomes((x) => ({ ...x, [c]: n }));
+      }
+    })();
     return () => ac.abort();
-  }, [cnpj, cnpjOk, modo, info, salva?.nome]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cnpjs.join(',')]);
+
+  /** Aceita um CNPJ ou uma lista colada (linhas, vírgulas, espaços). Devolve o que sobrou inválido. */
+  function adicionar(texto: string): string {
+    const pedacos = texto.toUpperCase().split(/[\s,;]+/).map(limpar).filter(Boolean);
+    const bons = pedacos.filter(valido);
+    const ruins = pedacos.filter((x) => !valido(x));
+    if (bons.length) setSelecionadas((xs) => [...xs, ...bons.filter((b) => !xs.includes(b))].slice(0, MAX_EMPRESAS));
+    return ruins.join(' ');
+  }
 
   async function escolher(f: File | undefined) {
     if (!f) return;
@@ -95,7 +115,7 @@ export function Ferramenta({ c, sitekey }: { c: Consulta; sitekey: string | null
     }
   }
 
-  const nsuInicial = inicio === 'novas' ? (nsuSalvo ?? 0) : inicio === 'nsu' ? Number(nsuManual || 0) : 0;
+  const nsuDe = (c: string) => (inicio === 'novas' ? (salvas.get(c)?.ultimoNsu[AMBIENTE] ?? 0) : inicio === 'nsu' && !varias ? Number(nsuManual || 0) : 0);
   const rodando = c.fase === 'rodando' || c.fase === 'fila';
   const podeBuscar = !!arquivo && !!info && cnpjOk && (!sitekey || !!token) && !rodando;
 
@@ -103,7 +123,8 @@ export function Ferramenta({ c, sitekey }: { c: Consulta; sitekey: string | null
     if (!arquivo || !podeBuscar) return;
     if (avisar && 'Notification' in window && Notification.permission === 'default') void Notification.requestPermission();
     c.avisar.current = avisar;
-    void c.iniciar({ arquivo, senha, cnpj, nsu: nsuInicial, ambiente: AMBIENTE, pdf, turnstile: token ?? undefined }, nome);
+    void c.iniciar({ arquivo, senha, ambiente: AMBIENTE, pdf, turnstile: token ?? undefined },
+      cnpjs.map((x) => ({ cnpj: x, nome: nomeDe(x), nsu: nsuDe(x) })));
     setToken(null);
     setTokenVersao((v) => v + 1);
     requestAnimationFrame(() => document.getElementById('ferramenta')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
@@ -176,23 +197,54 @@ export function Ferramenta({ c, sitekey }: { c: Consulta; sitekey: string | null
           </div>
           {modo === 'procurador' && (
             <div className="campo">
-              <label htmlFor="cnpj">CNPJ da empresa das notas</label>
-              <input id="cnpj" inputMode="text" autoComplete="off" placeholder="00.000.000/0000-00" value={mascarar(cnpjDigitado)}
-                onChange={(e) => setCnpjDigitado(e.target.value)} aria-invalid={cnpjDigitado.length >= 14 && !cnpjOk} className="mono" />
-              {limpar(cnpjDigitado).length === 14 && !cnpjOk && <p className="erro-campo">Este CNPJ não é válido. Confira os dígitos.</p>}
-              {cnpjOk && nome && <p className="ok-campo">{nome}</p>}
-              {recentes.filter((e) => e.cnpj !== info.cnpj).length > 0 && (
+              <label htmlFor="cnpj">CNPJ das empresas das notas</label>
+              <div className="campo-com-botao">
+                <input id="cnpj" inputMode="text" autoComplete="off" placeholder="00.000.000/0000-00" value={digitado.length <= 14 ? mascarar(cnpjDigitado) : cnpjDigitado}
+                  className="mono" aria-describedby="cnpj-ajuda" aria-invalid={digitado.length >= 14 && !valido(digitado)}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    const l = limpar(v);
+                    if (/[\s,;]/.test(v.trim()) || (l.length === 14 && valido(l))) setCnpjDigitado(adicionar(v));
+                    else setCnpjDigitado(v);
+                  }}
+                  onPaste={(e) => {
+                    // colar uma coluna do Excel: o campo de uma linha perderia as quebras e juntaria os CNPJs
+                    const t = e.clipboardData.getData('text');
+                    if (/[\s,;]/.test(t.trim())) {
+                      e.preventDefault();
+                      setCnpjDigitado(adicionar(t));
+                    }
+                  }}
+                  onKeyDown={(e) => { if (e.key === 'Enter') setCnpjDigitado(adicionar(cnpjDigitado)); }} />
+              </div>
+              <p id="cnpj-ajuda" className="quieto ajuda">Digite ou cole uma lista com até {MAX_EMPRESAS} CNPJs. Cada empresa precisa ter dado procuração a este certificado.</p>
+              {digitado.length >= 14 && !valido(digitado) && <p className="erro-campo">Este CNPJ não é válido. Confira os dígitos.</p>}
+              {selecionadas.length > 0 && (
+                <ul className="selecionadas" aria-label="Empresas escolhidas">
+                  {selecionadas.map((x) => (
+                    <li key={x}>
+                      <span className="sel-nome">{nomeDe(x) || 'Empresa'}</span>
+                      <span className="mono quieto">{mascarar(x)}</span>
+                      <button type="button" className="sel-tirar" aria-label={`Tirar ${mascarar(x)}`} onClick={() => setSelecionadas((xs) => xs.filter((y) => y !== x))}>×</button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {recentes.filter((e) => e.cnpj !== info.cnpj && !selecionadas.includes(e.cnpj)).length > 0 && (
                 <div className="recentes" aria-label="Empresas consultadas neste navegador">
-                  {recentes.filter((e) => e.cnpj !== info.cnpj).slice(0, 8).map((e) => (
-                    <button type="button" key={e.cnpj} className="chip" onClick={() => setCnpjDigitado(e.cnpj)} title={`Última consulta ${quando(e.ultimaConsulta)}`}>
-                      {e.apelido || e.nome || mascarar(e.cnpj)}
+                  <span className="quieto recentes-titulo">Já consultadas aqui:</span>
+                  {recentes.filter((e) => e.cnpj !== info.cnpj && !selecionadas.includes(e.cnpj)).slice(0, 10).map((e) => (
+                    <button type="button" key={e.cnpj} className="chip" onClick={() => adicionar(e.cnpj)} title={`Última consulta ${quando(e.ultimaConsulta)}`}>
+                      + {e.apelido || e.nome || mascarar(e.cnpj)}
                     </button>
                   ))}
                 </div>
               )}
             </div>
           )}
-          <button type="button" className="btn btn-primario" disabled={!cnpjOk} onClick={() => setPasso(3)}>Continuar</button>
+          <button type="button" className="btn btn-primario" disabled={!cnpjOk} onClick={() => setPasso(3)}>
+            {varias ? `Continuar com ${cnpjs.length} empresas` : 'Continuar'}
+          </button>
         </div>
       )}
 
@@ -200,31 +252,41 @@ export function Ferramenta({ c, sitekey }: { c: Consulta; sitekey: string | null
         <div className="passo" key="p3">
           <div className="empresa-escolhida">
             <span className="quieto">Notas de</span>
-            <strong>{nome || mascarar(cnpj)}</strong>
-            <span className="mono quieto">{mascarar(cnpj)}</span>
+            {varias ? (
+              <strong>{cnpjs.length} empresas</strong>
+            ) : (
+              <>
+                <strong>{nome || mascarar(cnpj)}</strong>
+                <span className="mono quieto">{mascarar(cnpj)}</span>
+              </>
+            )}
             {AMBIENTE === 'homologacao' && <span className="selo">homologação</span>}
           </div>
           <h3>Quais notas?</h3>
           <div className="opcoes" role="radiogroup">
-            {nsuSalvo != null && (
+            {comNsu.length > 0 && (
               <label className={`opcao${inicio === 'novas' ? ' marcada' : ''}`}>
                 <input type="radio" name="inicio" checked={inicio === 'novas'} onChange={() => setInicio('novas')} />
                 <span><strong>Só as novas</strong>
-                  <span className="quieto">Desde a última consulta {salva ? quando(salva.ultimaConsulta) : ''} (NSU <span className="mono">{nsuSalvo}</span>)</span></span>
+                  <span className="quieto">
+                    {varias
+                      ? `Cada empresa continua do último NSU salvo neste navegador (${comNsu.length} de ${cnpjs.length} têm; as outras começam do início)`
+                      : <>Desde a última consulta {salva ? quando(salva.ultimaConsulta) : ''} (NSU <span className="mono">{nsuSalvo}</span>)</>}
+                  </span></span>
               </label>
             )}
             <label className={`opcao${inicio === 'tudo' ? ' marcada' : ''}`}>
               <input type="radio" name="inicio" checked={inicio === 'tudo'} onChange={() => setInicio('tudo')} />
               <span><strong>Todas, desde a primeira</strong>
-                <span className="quieto">Emitidas e recebidas, até 10.000 documentos por vez</span></span>
+                <span className="quieto">Emitidas e recebidas, até 10.000 documentos por empresa</span></span>
             </label>
-            <label className={`opcao${inicio === 'nsu' ? ' marcada' : ''}`}>
+            {!varias && <label className={`opcao${inicio === 'nsu' ? ' marcada' : ''}`}>
               <input type="radio" name="inicio" checked={inicio === 'nsu'} onChange={() => setInicio('nsu')} />
               <span><strong>A partir de um NSU</strong>
                 <span className="quieto">Para quem já sabe onde parou em outro sistema</span></span>
-            </label>
+            </label>}
           </div>
-          {inicio === 'nsu' && (
+          {inicio === 'nsu' && !varias && (
             <div className="campo">
               <label htmlFor="nsu">NSU inicial</label>
               <input id="nsu" className="mono" inputMode="numeric" value={nsuManual} onChange={(e) => setNsuManual(e.target.value.replace(/\D/g, ''))} />
@@ -237,7 +299,7 @@ export function Ferramenta({ c, sitekey }: { c: Consulta; sitekey: string | null
             )}
           </div>
           {sitekey && <Turnstile key={tokenVersao} sitekey={sitekey} aoValidar={setToken} />}
-          <button type="button" className="btn btn-primario btn-grande" disabled={!podeBuscar} onClick={buscar}>Buscar notas</button>
+          <button type="button" className="btn btn-primario btn-grande" disabled={!podeBuscar} onClick={buscar}>{varias ? `Buscar notas das ${cnpjs.length} empresas` : 'Buscar notas'}</button>
         </div>
       )}
     </div>
@@ -275,6 +337,11 @@ function Andamento({ c, aoNova }: { c: Consulta; aoNova: () => void }) {
     [c.res?.notas],
   );
   const seg = (agora - c.prog.inicio) / 1000;
+  const empresas = c.res?.empresas ?? [];
+  const lote = empresas.length > 1;
+  const daVez = empresas[c.prog.atual];
+  const pendentes = c.fase === 'parado' || rodando ? [] : c.pendentes();
+  const comErro = empresas.filter((e) => e.estado === 'erro').length;
 
   return (
     <div className="ferramenta andamento" id="ferramenta" aria-live="polite">
@@ -282,8 +349,10 @@ function Andamento({ c, aoNova }: { c: Consulta; aoNova: () => void }) {
         <span className={`pulso${rodando ? ' ativo' : ''}`} aria-hidden="true" />
         <span>
           {c.fase === 'fila' && `Na fila: ${c.prog.fila}º lugar. Começa em instantes.`}
-          {c.fase === 'rodando' && (c.prog.paginas ? `Lendo o Ambiente Nacional, página ${c.prog.paginas + 1}` : 'Conectando ao Ambiente Nacional')}
-          {c.fase === 'pronto' && (c.prog.fimMotivo === 'limite' ? 'Parte pronta: há mais notas para buscar' : 'Consulta concluída')}
+          {c.fase === 'rodando' && lote && `Empresa ${c.prog.atual + 1} de ${empresas.length}: ${daVez?.nome || mascarar(daVez?.cnpj ?? '')}`}
+          {c.fase === 'rodando' && !lote && (c.prog.paginas ? `Lendo o Ambiente Nacional, página ${c.prog.paginas + 1}` : 'Conectando ao Ambiente Nacional')}
+          {c.fase === 'pronto' && (c.prog.fimMotivo === 'limite' ? 'Parte pronta: há mais notas para buscar'
+            : lote && comErro ? `Concluída, com ${comErro} ${comErro === 1 ? 'empresa recusada' : 'empresas recusadas'}` : 'Consulta concluída')}
           {c.fase === 'parou' && 'Consulta interrompida'}
           {c.fase === 'erro' && 'A consulta parou com um erro'}
         </span>
@@ -294,10 +363,32 @@ function Andamento({ c, aoNova }: { c: Consulta; aoNova: () => void }) {
       </div>
       <dl className="numeros">
         <div><dt>Valor autorizado</dt><dd>{moeda(total)}</dd></div>
-        <div><dt>Último NSU</dt><dd className="mono">{numero(c.prog.nsu)}</dd></div>
+        {lote
+          ? <div><dt>Empresas</dt><dd>{numero(empresas.filter((e) => e.estado !== 'esperando' && e.estado !== 'rodando').length)} de {numero(empresas.length)}</dd></div>
+          : <div><dt>Último NSU</dt><dd className="mono">{numero(c.prog.nsu)}</dd></div>}
         <div><dt>Tempo</dt><dd>{duracao(seg)}</dd></div>
       </dl>
-      {c.ultimas.length > 0 && (
+      {lote && (
+        <ul className="lote" aria-label="Empresas da consulta">
+          {empresas.map((e) => (
+            <li key={e.cnpj} className={`lote-${e.estado}`}>
+              <span className="lote-marca" aria-hidden="true" />
+              <span className="lote-nome">{e.nome || mascarar(e.cnpj)}<span className="mono quieto">{mascarar(e.cnpj)}</span></span>
+              <span className="lote-estado">
+                {e.estado === 'esperando' && 'na fila'}
+                {e.estado === 'rodando' && `buscando · ${numero(e.notas)}`}
+                {(e.estado === 'pronta' || e.estado === 'limite') && `${numero(e.notas)} ${e.notas === 1 ? 'nota' : 'notas'}`}
+                {e.estado === 'parou' && `parou · ${numero(e.notas)}`}
+                {e.estado === 'erro' && (e.erro?.mensagens[0]?.codigo === 'E2245' ? 'sem procuração' : 'erro')}
+              </span>
+              {e.estado === 'erro' && e.erro && (
+                <span className="lote-motivo">{e.erro.mensagens[0]?.dica || e.erro.mensagens[0]?.descricao || e.erro.resumo}</span>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {!lote && c.ultimas.length > 0 && (
         <ul className="ultimas" aria-label="Notas mais recentes">
           {c.ultimas.map((n) => (
             <li key={n.chave}>
@@ -323,9 +414,10 @@ function Andamento({ c, aoNova }: { c: Consulta; aoNova: () => void }) {
       )}
       <div className="acoes">
         {rodando && <button type="button" className="btn btn-secundario" onClick={c.parar}>Parar e manter o que chegou</button>}
-        {(c.fase === 'erro' || c.fase === 'parou' || (c.fase === 'pronto' && c.prog.fimMotivo === 'limite')) && (
+        {pendentes.length > 0 && (
           <button type="button" className="btn btn-primario" onClick={c.retomar}>
-            {c.fase === 'pronto' ? 'Buscar as próximas' : 'Retomar do NSU'} <span className="mono">{c.prog.nsu}</span>
+            {lote ? `Continuar ${pendentes.length} ${pendentes.length === 1 ? 'empresa' : 'empresas'}`
+              : <>{c.fase === 'pronto' ? 'Buscar as próximas' : 'Retomar do NSU'} <span className="mono">{pendentes[0].nsu}</span></>}
           </button>
         )}
         {!rodando && c.prog.notas > 0 && (

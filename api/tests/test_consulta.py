@@ -69,7 +69,7 @@ def test_baixa_notas_e_eventos_em_varias_paginas(cliente, pfx, nfse_xml):
     assert base64.b64decode(docs[0]["pdf"])[:4] == b"%PDF"
     ev = [x for x in linhas if x["t"] == "evento"][0]
     assert ev["situacao"] == "cancelada"
-    assert linhas[-1] == {"t": "fim", "motivo": "fim", "nsu": 52, "notas": 51, "eventos": 1}
+    assert linhas[-1] == {"t": "fim", "cnpj": CNPJ, "motivo": "fim", "nsu": 52, "notas": 51, "eventos": 1}
     assert sim.chamadas[0].url.params["cnpjConsulta"] == CNPJ
     assert [c.url.path.rsplit("/", 1)[1] for c in sim.chamadas] == ["0", "50"]
 
@@ -128,3 +128,42 @@ def test_danfse_cancelada(cliente, nfse_xml):
 
 def test_saude(cliente):
     assert cliente.get("/api/saude").json()["ok"] is True
+
+
+class AdnPorCnpj(AdnSimulado):
+    """Responde notas para um CNPJ e rejeita (sem procuração) os outros."""
+
+    def __init__(self, xml: bytes, com_procuracao: set[str]):
+        super().__init__()
+        self.xml = xml
+        self.ok = com_procuracao
+
+    def __call__(self, req: httpx.Request) -> httpx.Response:
+        self.chamadas.append(req)
+        if req.url.params["cnpjConsulta"] not in self.ok:
+            return httpx.Response(400, json={"StatusProcessamento": "REJEICAO",
+                                             "Erros": [{"Codigo": "E2245", "Descricao": "Sem procuração"}]})
+        nsu = int(req.url.path.rsplit("/", 1)[1])
+        if nsu == 0:
+            return httpx.Response(200, json={"StatusProcessamento": "DOCUMENTOS_LOCALIZADOS",
+                                             "LoteDFe": [_item(1, self.xml)]})
+        return httpx.Response(404, json={"StatusProcessamento": "NENHUM_DOCUMENTO_LOCALIZADO", "LoteDFe": []})
+
+
+def test_lote_de_cnpjs_continua_depois_de_rejeicao(cliente, pfx, nfse_xml):
+    outro, terceiro = "11222333000181", "45987654000102"
+    sim = AdnPorCnpj(nfse_xml, {CNPJ, terceiro})
+    app.state.transport = httpx.MockTransport(sim)
+    r, linhas = _consultar(cliente, pfx, cnpj=f"{CNPJ},{outro},{terceiro}", nsu="0,0,0")
+    assert r.status_code == 200
+    empresas = [x for x in linhas if x["t"] == "empresa"]
+    assert [e["cnpj"] for e in empresas] == [CNPJ, outro, terceiro] and empresas[0]["total"] == 3
+    fins = {x["cnpj"]: x for x in linhas if x["t"] in ("fim", "erro")}
+    assert fins[CNPJ]["t"] == "fim" and fins[terceiro]["t"] == "fim"
+    assert fins[outro]["t"] == "erro" and fins[outro]["erro"]["mensagens"][0]["codigo"] == "E2245"
+    assert {x["cnpj"] for x in linhas if x["t"] == "doc"} == {CNPJ, terceiro}
+
+
+def test_lote_com_cnpj_repetido_e_recusado(cliente, pfx):
+    r, _ = _consultar(cliente, pfx, cnpj=f"{CNPJ},{CNPJ}")
+    assert r.status_code == 400

@@ -111,18 +111,29 @@ async def consultar(
     certificado: UploadFile = File(...),
     senha: str = Form(""),
     cnpj: str = Form(...),
-    nsu: int = Form(0),
+    nsu: str = Form("0"),
     ambiente: str = Form("producao"),
     pdf: bool = Form(True),
     turnstile: str = Form(""),
 ):
+    """Uma empresa ou um lote (procurador): `cnpj` e `nsu` aceitam listas separadas por vírgula, na mesma ordem."""
     pfx = await certificado.read(config.MAX_PFX_BYTES + 1)
     if len(pfx) > config.MAX_PFX_BYTES:
         return _erro(413, "O arquivo é grande demais para um certificado A1.", "Escolha o arquivo .pfx ou .p12.")
-    cnpj = re.sub(r"[^0-9A-Za-z]", "", cnpj).upper()
-    if not CNPJ_RE.match(cnpj):
+    cnpjs = [re.sub(r"[^0-9A-Za-z]", "", c).upper() for c in cnpj.split(",") if c.strip()]
+    if not cnpjs or any(not CNPJ_RE.match(c) for c in cnpjs):
         return _erro(400, "CNPJ inválido.", "Digite os 14 caracteres do CNPJ da empresa das notas.")
-    if nsu < 0:
+    if len(cnpjs) > config.MAX_CNPJS_LOTE:
+        return _erro(400, f"No máximo {config.MAX_CNPJS_LOTE} empresas por consulta.", "Divida a lista em partes.")
+    if len(set(cnpjs)) != len(cnpjs):
+        return _erro(400, "Há CNPJ repetido na lista.", "Deixe cada empresa uma vez só.")
+    try:
+        nsus = [int(x) for x in nsu.split(",")] if nsu.strip() else [0]
+    except ValueError:
+        return _erro(400, "NSU inválido.", "Use 0 para começar do início.")
+    if len(nsus) == 1:
+        nsus = nsus * len(cnpjs)
+    if len(nsus) != len(cnpjs) or any(n < 0 for n in nsus):
         return _erro(400, "NSU inválido.", "Use 0 para começar do início.")
     amb = Ambiente.HOMOLOGACAO if ambiente == "homologacao" else Ambiente.PRODUCAO
     ip = request.headers.get("fly-client-ip") or (request.client.host if request.client else None)
@@ -138,29 +149,35 @@ async def consultar(
     if cert.info.vencido:
         return _erro(400, "Este certificado está vencido.", "O Ambiente Nacional só aceita certificado válido.", tipo="certificado")
 
-    chave_limite = f"{amb.value}:{cnpj}:{nsu}"
     agora = time.monotonic()
-    ultima = _ultimas.get(chave_limite)
-    if ultima and agora - ultima < config.INTERVALO_MESMO_CNPJ:
-        falta = int(config.INTERVALO_MESMO_CNPJ - (agora - ultima)) + 1
-        return _erro(429, f"Esta mesma consulta foi feita há pouco. Aguarde {falta} s.",
-                     "O Ambiente Nacional pode bloquear consultas repetidas em sequência.", tipo="intervalo")
-    _ultimas[chave_limite] = agora
     for k, v in list(_ultimas.items()):
         if agora - v > config.INTERVALO_MESMO_CNPJ:
             _ultimas.pop(k, None)
+    recentes: dict[str, int] = {}
+    for c, n in zip(cnpjs, nsus, strict=True):
+        ultima = _ultimas.get(f"{amb.value}:{c}:{n}")
+        if ultima:
+            recentes[c] = int(config.INTERVALO_MESMO_CNPJ - (agora - ultima)) + 1
+    if len(cnpjs) == 1 and recentes:
+        return _erro(429, f"Esta mesma consulta foi feita há pouco. Aguarde {recentes[cnpjs[0]]} s.",
+                     "O Ambiente Nacional pode bloquear consultas repetidas em sequência.", tipo="intervalo")
+    for c, n in zip(cnpjs, nsus, strict=True):
+        if c not in recentes:
+            _ultimas[f"{amb.value}:{c}:{n}"] = agora
 
     ctx = None if app.state.transport is not None else cert.ssl_context()
     info = cert.info
     del cert
     return StreamingResponse(
-        _percorrer(ctx, amb, cnpj, nsu, pdf, info.titular),
+        _lote(ctx, amb, list(zip(cnpjs, nsus, strict=True)), pdf, info.titular, recentes),
         media_type="application/x-ndjson",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
 
 
-async def _percorrer(ctx, amb: Ambiente, cnpj: str, nsu: int, com_pdf: bool, titular: str) -> AsyncIterator[bytes]:
+async def _lote(ctx, amb: Ambiente, itens: list[tuple[str, int]], com_pdf: bool, titular: str,
+                recentes: dict[str, int]) -> AsyncIterator[bytes]:
+    """Fila, depois as empresas uma a uma. Rejeição de uma (ex.: sem procuração) não para as outras."""
     global _na_fila
     inicio = time.monotonic()
     _na_fila += 1
@@ -175,55 +192,81 @@ async def _percorrer(ctx, amb: Ambiente, cnpj: str, nsu: int, com_pdf: bool, tit
     finally:
         _na_fila -= 1
 
-    paginas = notas = eventos = 0
-    ultimo = nsu
+    contagem = [0, 0, 0]  # páginas, notas, eventos (só para o log)
+    lote = len(itens) > 1
     try:
-        yield _linha({"t": "inicio", "nsu": nsu, "titular": titular, "ambiente": amb.value})
         async with adn.cliente(ctx, transport=app.state.transport) as http:
-            while True:
-                lote = await adn.distribuicao(http, amb, ultimo, cnpj)
-                paginas += 1
-                for d in lote.documentos:
-                    if d.nsu is not None:
-                        ultimo = max(ultimo, d.nsu)
-                    if d.tipo == "NFSE" and d.xml:
-                        try:
-                            doc = NFSeDoc.from_bytes(d.xml)
-                        except NfseXmlError:
-                            continue
-                        res = resumir(doc, cnpj)
-                        pdf_bytes = await asyncio.to_thread(gerar_danfse, d.xml) if com_pdf else None
-                        notas += 1
-                        yield _linha({"t": "doc", "nsu": d.nsu, "chave": d.chave or res["chave"], "resumo": res,
-                                      "xml": _b64(d.xml), "pdf": _b64(pdf_bytes)})
-                    elif d.tipo == "EVENTO":
-                        ev = (d.tipo_evento or _tipo_evento(d.xml) or "").upper()
-                        situacao = ("cancelada" if ev in EVENTOS_CANCELAMENTO
-                                    else "substituida" if ev in EVENTOS_SUBSTITUICAO else None)
-                        eventos += 1
-                        yield _linha({"t": "evento", "nsu": d.nsu, "chave": d.chave, "evento": ev,
-                                      "situacao": situacao, "xml": _b64(d.xml)})
-                fim = lote.status == "NENHUM_DOCUMENTO_LOCALIZADO" or len(lote.documentos) < adn.TAMANHO_LOTE
-                yield _linha({"t": "pagina", "pagina": paginas, "nsu": ultimo, "documentos": len(lote.documentos),
-                              "notas": notas, "eventos": eventos})
-                if fim:
-                    yield _linha({"t": "fim", "motivo": "fim", "nsu": ultimo, "notas": notas, "eventos": eventos})
+            for i, (cnpj, nsu) in enumerate(itens):
+                if lote:
+                    yield _linha({"t": "empresa", "cnpj": cnpj, "indice": i, "total": len(itens), "nsu": nsu})
+                if cnpj in recentes:
+                    yield _linha({"t": "erro", "cnpj": cnpj, "nsu": nsu, "erro": {
+                        "tipo": "intervalo", "resumo": f"Consultada há pouco; tente esta de novo em {recentes[cnpj]} s.",
+                        "mensagens": []}})
+                    continue
+                parar = False
+                async for linha, fatal in _percorrer(http, amb, cnpj, nsu, com_pdf, titular, contagem):
+                    yield linha
+                    parar = parar or fatal
+                if parar:
                     break
-                if paginas >= config.MAX_PAGINAS:
-                    yield _linha({"t": "fim", "motivo": "limite", "nsu": ultimo, "notas": notas, "eventos": eventos})
-                    break
-                await asyncio.sleep(config.PAUSA_PAGINAS)
-    except adn.AdnError as exc:
-        yield _linha({"t": "erro", "nsu": ultimo, "erro": exc.as_dict()})
-    except Exception:  # noqa: BLE001
-        log.exception("falha inesperada na consulta")
-        yield _linha({"t": "erro", "nsu": ultimo, "erro": {"tipo": "interno", "resumo": "Erro inesperado no servidor. "
-                      "O que já chegou está salvo no seu navegador; retome a consulta.", "mensagens": []}})
+                if i < len(itens) - 1:
+                    await asyncio.sleep(config.PAUSA_PAGINAS)
     finally:
         _vagas.release()
         del ctx
-        log.info("consulta paginas=%d notas=%d eventos=%d segundos=%.1f", paginas, notas, eventos,
+        log.info("consulta empresas=%d paginas=%d notas=%d eventos=%d segundos=%.1f", len(itens), *contagem,
                  time.monotonic() - inicio)
+
+
+async def _percorrer(http, amb: Ambiente, cnpj: str, nsu: int, com_pdf: bool, titular: str,
+                     contagem: list[int]) -> AsyncIterator[tuple[bytes, bool]]:
+    """Linhas de uma empresa. O bool diz se o erro impede as próximas (certificado recusado, ADN fora)."""
+    paginas = notas = eventos = 0
+    ultimo = nsu
+    try:
+        yield _linha({"t": "inicio", "cnpj": cnpj, "nsu": nsu, "titular": titular, "ambiente": amb.value}), False
+        while True:
+            lote = await adn.distribuicao(http, amb, ultimo, cnpj)
+            paginas += 1
+            contagem[0] += 1
+            for d in lote.documentos:
+                if d.nsu is not None:
+                    ultimo = max(ultimo, d.nsu)
+                if d.tipo == "NFSE" and d.xml:
+                    try:
+                        doc = NFSeDoc.from_bytes(d.xml)
+                    except NfseXmlError:
+                        continue
+                    res = resumir(doc, cnpj)
+                    pdf_bytes = await asyncio.to_thread(gerar_danfse, d.xml) if com_pdf else None
+                    notas += 1
+                    contagem[1] += 1
+                    yield _linha({"t": "doc", "cnpj": cnpj, "nsu": d.nsu, "chave": d.chave or res["chave"], "resumo": res,
+                                  "xml": _b64(d.xml), "pdf": _b64(pdf_bytes)}), False
+                elif d.tipo == "EVENTO":
+                    ev = (d.tipo_evento or _tipo_evento(d.xml) or "").upper()
+                    situacao = ("cancelada" if ev in EVENTOS_CANCELAMENTO
+                                else "substituida" if ev in EVENTOS_SUBSTITUICAO else None)
+                    eventos += 1
+                    contagem[2] += 1
+                    yield _linha({"t": "evento", "cnpj": cnpj, "nsu": d.nsu, "chave": d.chave, "evento": ev,
+                                  "situacao": situacao, "xml": _b64(d.xml)}), False
+            fim = lote.status == "NENHUM_DOCUMENTO_LOCALIZADO" or len(lote.documentos) < adn.TAMANHO_LOTE
+            yield _linha({"t": "pagina", "cnpj": cnpj, "pagina": paginas, "nsu": ultimo,
+                          "documentos": len(lote.documentos), "notas": notas, "eventos": eventos}), False
+            if fim or paginas >= config.MAX_PAGINAS:
+                yield _linha({"t": "fim", "cnpj": cnpj, "motivo": "fim" if fim else "limite", "nsu": ultimo,
+                              "notas": notas, "eventos": eventos}), False
+                return
+            await asyncio.sleep(config.PAUSA_PAGINAS)
+    except adn.AdnError as exc:
+        yield _linha({"t": "erro", "cnpj": cnpj, "nsu": ultimo, "erro": exc.as_dict()}), exc.tipo != "rejeicao"
+    except Exception:  # noqa: BLE001
+        log.exception("falha inesperada na consulta")
+        yield _linha({"t": "erro", "cnpj": cnpj, "nsu": ultimo, "erro": {"tipo": "interno",
+                      "resumo": "Erro inesperado no servidor. O que já chegou está salvo no seu navegador; "
+                      "retome a consulta.", "mensagens": []}}), True
 
 
 def _tipo_evento(xml: bytes | None) -> str | None:

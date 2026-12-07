@@ -34,15 +34,29 @@ function nomeBase(n: Nota): string {
   return seguro(`NFSe_${r.numero ?? 's-n'}_${outro ?? n.chave.slice(-8)}`);
 }
 
-export interface Consulta {
+export interface EmpresaZip {
   cnpj: string;
   nome: string | null;
-  ambiente: Ambiente;
   nsuInicial: number;
   ultimoNsu: number;
 }
 
+export interface Consulta {
+  ambiente: Ambiente;
+  empresas: EmpresaZip[];
+}
+
+/** Nome por CNPJ consultado: só preenchido quando a exportação junta várias empresas. */
+export type Empresas = Map<string, string | null>;
+
+function pastaEmpresa(cnpj: string, nome: string | null | undefined) {
+  return seguro(nome ? `${cnpj}_${nome}` : cnpj);
+}
+
 export async function gerarZip(notas: Nota[], eventos: Evento[], c: Consulta, comPlanilha = true): Promise<Blob> {
+  const varias = c.empresas.length > 1;
+  const nomes: Empresas = new Map(c.empresas.map((e) => [e.cnpj, e.nome]));
+  const raiz = (cnpj: string) => (varias ? `${pastaEmpresa(cnpj, nomes.get(cnpj))}/` : '');
   const partes: Uint8Array[] = [];
   let fim!: () => void;
   let falha!: (e: Error) => void;
@@ -66,7 +80,7 @@ export async function gerarZip(notas: Nota[], eventos: Evento[], c: Consulta, co
   };
 
   for (const n of notas) {
-    const pasta = `${PASTA[n.resumo.papel]}/${mes(n)}`;
+    const pasta = `${raiz(n.cnpj)}${PASTA[n.resumo.papel]}/${mes(n)}`;
     const base = nomeBase(n);
     add(`${pasta}/${base}.xml`, n.xml, true);
     if (n.pdf) add(`${pasta}/${base}.pdf`, n.pdf, false);
@@ -74,11 +88,11 @@ export async function gerarZip(notas: Nota[], eventos: Evento[], c: Consulta, co
     if (usados.size % 400 === 0) await new Promise((r) => setTimeout(r));
   }
   for (const e of eventos) {
-    if (e.xml) add(`eventos/${seguro(`${e.evento || 'evento'}_${e.chave ?? e.nsu}`)}.xml`, e.xml, true);
+    if (e.xml) add(`${raiz(e.cnpj)}eventos/${seguro(`${e.evento || 'evento'}_${e.chave ?? e.nsu}`)}.xml`, e.xml, true);
   }
   if (comPlanilha && notas.length) {
-    const xlsx = await gerarPlanilha(notas);
-    add(`planilha_${c.cnpj}.xlsx`, new Uint8Array(await xlsx.arrayBuffer()), false);
+    const xlsx = await gerarPlanilha(notas, varias ? nomes : undefined);
+    add(`planilha_${varias ? `${c.empresas.length}_empresas` : c.empresas[0].cnpj}.xlsx`, new Uint8Array(await xlsx.arrayBuffer()), false);
   }
   add(
     'consulta.json',
@@ -86,11 +100,10 @@ export async function gerarZip(notas: Nota[], eventos: Evento[], c: Consulta, co
       JSON.stringify(
         {
           origem: 'baixarnfsegratis.com',
-          cnpj: c.cnpj,
-          nome: c.nome,
+          ...(varias ? {} : { cnpj: c.empresas[0].cnpj, nome: c.empresas[0].nome, nsu_inicial: c.empresas[0].nsuInicial, ultimo_nsu: c.empresas[0].ultimoNsu }),
           ambiente: c.ambiente,
-          nsu_inicial: c.nsuInicial,
-          ultimo_nsu: c.ultimoNsu,
+          empresas: c.empresas.map((e) => ({ cnpj: e.cnpj, nome: e.nome, nsu_inicial: e.nsuInicial, ultimo_nsu: e.ultimoNsu,
+            notas: notas.filter((n) => n.cnpj === e.cnpj).length })),
           notas: notas.length,
           eventos: eventos.length,
           consultado_em: new Date().toISOString(),
@@ -107,16 +120,19 @@ export async function gerarZip(notas: Nota[], eventos: Evento[], c: Consulta, co
   return new Blob(partes as BlobPart[], { type: 'application/zip' });
 }
 
-export function nomeZip(cnpj: string) {
-  return `nfse_${cnpj}_${hojeArquivo()}.zip`;
+export function nomeZip(cnpjs: string[]) {
+  return `nfse_${cnpjs.length > 1 ? `${cnpjs.length}_empresas` : cnpjs[0]}_${hojeArquivo()}.zip`;
 }
 
-const COLUNAS: Array<[string, (n: Nota) => string | number | boolean | null | undefined, number, string?]> = [
+type Coluna = [string, (n: Nota) => string | number | boolean | null | undefined, number, string?];
+
+const COLUNAS: Coluna[] = [
   ['Situação', (n) => SITUACAO[n.resumo.situacao], 12],
   ['Tipo', (n) => PAPEL[n.resumo.papel], 11],
   ['Número', (n) => (n.resumo.numero ? Number(n.resumo.numero) : null), 10],
   ['Emissão', (n) => n.resumo.emissao?.slice(0, 10), 12],
   ['Competência', (n) => n.resumo.competencia, 12],
+  ['Processamento', (n) => n.resumo.processamento?.slice(0, 10), 13],
   ['CNPJ/CPF do prestador', (n) => n.resumo.prestador_doc, 20],
   ['Prestador', (n) => n.resumo.prestador_nome, 34],
   ['Município do prestador', (n) => n.resumo.prestador_municipio, 20],
@@ -146,10 +162,16 @@ const COLUNAS: Array<[string, (n: Nota) => string | number | boolean | null | un
   ['NSU', (n) => n.nsu, 10],
 ];
 
-function linhasNotas(notas: Nota[]): Row[] {
-  const cab: Row = COLUNAS.map(([t]) => ({ value: t, fontWeight: 'bold' as const }));
+function colunas(empresas?: Empresas): Coluna[] {
+  if (!empresas) return COLUNAS;
+  return [['CNPJ consultado', (n) => n.cnpj, 18], ['Empresa consultada', (n) => empresas.get(n.cnpj) ?? null, 30], ...COLUNAS];
+}
+
+function linhasNotas(notas: Nota[], empresas?: Empresas): Row[] {
+  const cols = colunas(empresas);
+  const cab: Row = cols.map(([t]) => ({ value: t, fontWeight: 'bold' as const }));
   const corpo: Row[] = notas.map((n) =>
-    COLUNAS.map(([, f, , fmt]) => {
+    cols.map(([, f, , fmt]) => {
       const v = f(n);
       if (v == null || v === '') return null;
       if (typeof v === 'number') return { value: v, type: Number, ...(fmt ? { format: fmt } : {}) };
@@ -159,10 +181,10 @@ function linhasNotas(notas: Nota[]): Row[] {
   return [cab, ...corpo];
 }
 
-function linhasResumo(notas: Nota[]): Row[] {
+function linhasResumo(notas: Nota[], empresas?: Empresas): Row[] {
   const meses = new Map<string, { e: number; ev: number; r: number; rv: number; c: number }>();
   for (const n of notas) {
-    const m = mes(n);
+    const m = empresas ? `${n.cnpj}\t${mes(n)}` : mes(n);
     const x = meses.get(m) ?? { e: 0, ev: 0, r: 0, rv: 0, c: 0 };
     if (n.resumo.situacao !== 'autorizada') x.c++;
     else if (n.resumo.papel === 'emitida') {
@@ -175,24 +197,33 @@ function linhasResumo(notas: Nota[]): Row[] {
     meses.set(m, x);
   }
   const b = (value: string) => ({ value, fontWeight: 'bold' as const });
-  const cab: Row = [b('Mês (competência)'), b('Emitidas'), b('Valor emitido'), b('Recebidas'), b('Valor recebido'), b('Canceladas ou substituídas')];
   const din = (v: number) => ({ value: v, type: Number, format: '#,##0.00' });
+  if (empresas) {
+    const cabE: Row = [b('CNPJ consultado'), b('Empresa'), b('Mês (competência)'), b('Emitidas'), b('Valor emitido'), b('Recebidas'), b('Valor recebido'), b('Canceladas ou substituídas')];
+    return [cabE, ...[...meses.entries()].sort().map(([k, x]) => {
+      const [cnpj, m] = k.split('\t');
+      return [cnpj, empresas.get(cnpj) ?? '', m, x.e, din(x.ev), x.r, din(x.rv), x.c] as Row;
+    })];
+  }
+  const cab: Row = [b('Mês (competência)'), b('Emitidas'), b('Valor emitido'), b('Recebidas'), b('Valor recebido'), b('Canceladas ou substituídas')];
   return [cab, ...[...meses.entries()].sort().map(([m, x]) => [m, x.e, din(x.ev), x.r, din(x.rv), x.c] as Row)];
 }
 
-export async function gerarPlanilha(notas: Nota[]): Promise<Blob> {
+export async function gerarPlanilha(notas: Nota[], empresas?: Empresas): Promise<Blob> {
+  const larg = [{ width: 18 }, { width: 10 }, { width: 16 }, { width: 10 }, { width: 16 }, { width: 24 }];
   return writeXlsxFile([
-    { data: linhasNotas(notas), sheet: 'Notas', columns: COLUNAS.map(([, , w]) => ({ width: w })), stickyRowsCount: 1 },
-    { data: linhasResumo(notas), sheet: 'Resumo por mês', columns: [{ width: 18 }, { width: 10 }, { width: 16 }, { width: 10 }, { width: 16 }, { width: 24 }], stickyRowsCount: 1 },
+    { data: linhasNotas(notas, empresas), sheet: 'Notas', columns: colunas(empresas).map(([, , w]) => ({ width: w })), stickyRowsCount: 1 },
+    { data: linhasResumo(notas, empresas), sheet: 'Resumo por mês', columns: empresas ? [{ width: 18 }, { width: 30 }, ...larg] : larg, stickyRowsCount: 1 },
   ]).toBlob();
 }
 
-export function gerarCsv(notas: Nota[]): Blob {
+export function gerarCsv(notas: Nota[], empresas?: Empresas): Blob {
+  const cols = colunas(empresas);
   const esc = (v: unknown) => {
     if (v == null) return '';
     const s = typeof v === 'number' ? String(v).replace('.', ',') : String(v);
     return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
-  const linhas = [COLUNAS.map(([t]) => t).join(';'), ...notas.map((n) => COLUNAS.map(([, f]) => esc(f(n))).join(';'))];
+  const linhas = [cols.map(([t]) => t).join(';'), ...notas.map((n) => cols.map(([, f]) => esc(f(n))).join(';'))];
   return new Blob(['﻿' + linhas.join('\r\n')], { type: 'text/csv;charset=utf-8' });
 }
