@@ -497,3 +497,13 @@ button, input, select { font: inherit; color: inherit; }
 .estatico h1 { color: var(--tinta); margin-bottom: 8px; }
 .estatico h2 { font-size: var(--t-h3); color: var(--tinta); margin-top: 18px; }
 .estatico h3 { font-size: 1rem; color: var(--tinta); }
+
+/* --- faixa de uso (topo) -------------------------------------------------------------------------------- */
+.faixa-uso { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 22px; padding: 7px 8px 7px 14px; border: 1px solid var(--linha); border-radius: 999px; background: color-mix(in srgb, var(--superficie) 85%, transparent); backdrop-filter: blur(6px); font: inherit; font-size: var(--t-small); color: var(--tinta-2); cursor: pointer; text-align: left; box-shadow: var(--sombra); transition: border-color var(--dur) var(--ease), transform var(--dur) var(--ease); }
+.faixa-uso:hover { border-color: color-mix(in srgb, var(--pix) 60%, transparent); transform: translateY(-1px); }
+.faixa-uso strong { color: var(--tinta); font-weight: 650; font-variant-numeric: tabular-nums; }
+.faixa-ponto { width: 8px; height: 8px; border-radius: 999px; background: var(--pix); box-shadow: 0 0 0 0 color-mix(in srgb, var(--pix) 55%, transparent); animation: pulsar 2s var(--ease) infinite; }
+.faixa-sep { color: var(--quieto); }
+.faixa-pix { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: color-mix(in srgb, var(--pix) 16%, transparent); color: var(--tinta); font-weight: 600; }
+.modal-numeros { display: flex; flex-wrap: wrap; gap: 8px 20px; padding: 12px 14px; border-radius: var(--r-m); background: color-mix(in srgb, var(--pix) 10%, transparent); font-size: var(--t-small); color: var(--tinta-2); }
+.modal-numeros strong { color: var(--tinta); font-size: 1.125rem; font-variant-numeric: tabular-nums; }

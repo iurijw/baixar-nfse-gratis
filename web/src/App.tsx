@@ -6,6 +6,7 @@ import { Paginas } from './components/Secoes';
 import { useConsulta } from './lib/useConsulta';
 import { REPOSITORIO } from './config';
 import { useTema } from './lib/tema';
+import { FaixaUso } from './components/Pix';
 
 export default function App() {
   const c = useConsulta();
@@ -71,6 +72,7 @@ export default function App() {
           </div>
           <div className="wrap hero-grade">
             <div className="hero-texto">
+              <FaixaUso />
               <p className="sobretitulo entra" style={{ '--i': 0 } as React.CSSProperties}>Notas do Ambiente Nacional · NFS-e padrão nacional</p>
               <h1 className="entra" style={{ '--i': 1 } as React.CSSProperties}>
                 Download de NFS-e em lote para empresas e contadores, <em>grátis</em>

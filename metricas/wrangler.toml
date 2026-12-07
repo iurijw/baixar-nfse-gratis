@@ -1,0 +1,13 @@
+# Worker do contador público (publicado pela API do Cloudflare; este arquivo documenta a configuração).
+name = "baixar-nfse-metricas"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+routes = [{ pattern = "baixarnfsegratis.com/api/metricas", zone_name = "baixarnfsegratis.com" }]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "baixar-nfse-metricas"
+database_id = "c9487f46-bbbb-4ac1-bed6-aca95ab9da80"
+# Esquema: CREATE TABLE contador (nome TEXT PRIMARY KEY, valor INTEGER NOT NULL DEFAULT 0);
+#          INSERT INTO contador VALUES ('consultas', 0), ('notas', 0);
+# Segredo: METRICAS_TOKEN (o mesmo valor do segredo METRICAS_TOKEN no Fly).

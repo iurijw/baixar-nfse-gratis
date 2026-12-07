@@ -217,6 +217,8 @@ async def _lote(ctx, amb: Ambiente, itens: list[tuple[str, int]], com_pdf: bool,
         del ctx
         log.info("consulta empresas=%d paginas=%d notas=%d eventos=%d segundos=%.1f", len(itens), *contagem,
                  time.monotonic() - inicio)
+        if contagem[0]:
+            _somar_metricas(len(itens), contagem[1])
 
 
 async def _percorrer(http, amb: Ambiente, cnpj: str, nsu: int, com_pdf: bool, titular: str,
@@ -267,6 +269,27 @@ async def _percorrer(http, amb: Ambiente, cnpj: str, nsu: int, com_pdf: bool, ti
         yield _linha({"t": "erro", "cnpj": cnpj, "nsu": ultimo, "erro": {"tipo": "interno",
                       "resumo": "Erro inesperado no servidor. O que já chegou está salvo no seu navegador; "
                       "retome a consulta.", "mensagens": []}}), True
+
+
+_tarefas: set[asyncio.Task] = set()
+
+
+def _somar_metricas(consultas: int, notas: int) -> None:
+    """Soma no contador público, sem esperar e sem atrapalhar a consulta se o contador falhar."""
+    if not config.METRICAS_TOKEN or app.state.transport is not None:
+        return
+
+    async def enviar() -> None:
+        try:
+            async with httpx.AsyncClient(timeout=10) as http:
+                await http.post(config.METRICAS_URL, json={"consultas": consultas, "notas": notas},
+                                headers={"Authorization": f"Bearer {config.METRICAS_TOKEN}"})
+        except httpx.HTTPError:
+            log.warning("contador público indisponível")
+
+    t = asyncio.create_task(enviar())
+    _tarefas.add(t)
+    t.add_done_callback(_tarefas.discard)
 
 
 def _tipo_evento(xml: bytes | None) -> str | None:

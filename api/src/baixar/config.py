@@ -31,3 +31,7 @@ MAX_PFX_BYTES = 64 * 1024
 
 # Pasta com o site já compilado (web/dist). Vazia = só a API.
 WEB_DIST = os.environ.get("BAIXAR_WEB_DIST", "")
+
+# Contador público (Worker no Cloudflare): só o total de consultas e de notas entregues, nada de quem consultou.
+METRICAS_URL = os.environ.get("BAIXAR_METRICAS_URL", "https://baixarnfsegratis.com/api/metricas")
+METRICAS_TOKEN = os.environ.get("METRICAS_TOKEN", "")

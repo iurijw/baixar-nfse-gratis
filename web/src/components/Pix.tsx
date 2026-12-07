@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { PIX } from '../config';
+import { numero } from '../lib/formatar';
+import { useMetricas } from '../lib/metricas';
 
 /** Símbolo do Pix (Banco Central), só para indicar o meio de pagamento. */
 export function PixLogo({ tamanho = 28 }: { tamanho?: number }) {
@@ -55,14 +57,16 @@ export function jaPediuDoacao(): boolean {
   }
 }
 
-export function ModalDoacao({ aberto, arquivo, aoContinuar, aoFechar }: { aberto: boolean; arquivo: string; aoContinuar: () => void; aoFechar: () => void }) {
+/** Pedido de doação. Com `arquivo`, vem antes do download; sem, é só o convite (aberto pela faixa do topo). */
+export function ModalDoacao({ aberto, arquivo, aoContinuar, aoFechar }: { aberto: boolean; arquivo?: string; aoContinuar?: () => void; aoFechar: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const m = useMetricas();
   useEffect(() => {
     const d = ref.current;
     if (!d) return;
     if (aberto && !d.open) {
       d.showModal();
-      try { sessionStorage.setItem(VISTO, '1'); } catch { /* modo privado */ }
+      if (arquivo) try { sessionStorage.setItem(VISTO, '1'); } catch { /* modo privado */ }
     } else if (!aberto && d.open) d.close();
   }, [aberto]);
 
@@ -74,7 +78,7 @@ export function ModalDoacao({ aberto, arquivo, aoContinuar, aoFechar }: { aberto
         <div className="modal-topo">
           <span className="modal-selo"><PixLogo tamanho={26} /></span>
           <div>
-            <p className="sobretitulo">Antes do download</p>
+            <p className="sobretitulo">{arquivo ? 'Antes do download' : 'Doação via Pix'}</p>
             <h2 id="t-modal-doacao">Ajude a manter o site no ar com um Pix</h2>
           </div>
         </div>
@@ -82,12 +86,43 @@ export function ModalDoacao({ aberto, arquivo, aoContinuar, aoFechar }: { aberto
           O site é grátis e não tem anúncios, mas o servidor que conversa com o Ambiente Nacional custa cerca de{' '}
           <strong>{PIX.custoAnual} por ano</strong>. Se ele poupou o seu tempo, qualquer valor ajuda.
         </p>
+        {m && m.consultas > 0 && (
+          <p className="modal-numeros">
+            <span><strong>{numero(m.notas)}</strong> notas baixadas</span>
+            <span><strong>{numero(m.consultas)}</strong> consultas feitas</span>
+          </p>
+        )}
         <PixCartao compacto />
         <div className="modal-acoes">
-          <button type="button" className="btn btn-primario" onClick={aoContinuar}>Continuar e baixar {arquivo}</button>
-          <button type="button" className="btn btn-texto" onClick={aoContinuar}>Agora não</button>
+          {arquivo && aoContinuar ? (
+            <>
+              <button type="button" className="btn btn-primario" onClick={aoContinuar}>Continuar e baixar {arquivo}</button>
+              <button type="button" className="btn btn-texto" onClick={aoContinuar}>Agora não</button>
+            </>
+          ) : (
+            <button type="button" className="btn btn-texto" onClick={aoFechar}>Fechar</button>
+          )}
         </div>
       </div>
     </dialog>
+  );
+}
+
+/** Faixa do topo: quanto o site já entregou e o convite para o Pix. Some enquanto não há números. */
+export function FaixaUso() {
+  const m = useMetricas();
+  const [aberto, setAberto] = useState(false);
+  if (!m || m.consultas < 1) return null;
+  return (
+    <>
+      <button type="button" className="faixa-uso entra" style={{ '--i': 0 } as React.CSSProperties} onClick={() => setAberto(true)}>
+        <span className="faixa-ponto" aria-hidden="true" />
+        <span><strong>{numero(m.notas)}</strong> notas baixadas</span>
+        <span className="faixa-sep" aria-hidden="true">·</span>
+        <span><strong>{numero(m.consultas)}</strong> consultas</span>
+        <span className="faixa-pix"><PixLogo tamanho={14} /> Ajude com um Pix</span>
+      </button>
+      <ModalDoacao aberto={aberto} aoFechar={() => setAberto(false)} />
+    </>
   );
 }
