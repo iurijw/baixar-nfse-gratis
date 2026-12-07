@@ -227,3 +227,15 @@ def test_periodo_filtra_pela_emissao(cliente, pfx, nfse_xml):
 def test_periodo_invertido(cliente, pfx):
     r, _ = _consultar(cliente, pfx, de="2026-02-01", ate="2026-01-01")
     assert r.status_code == 400
+
+
+def test_periodo_por_competencia_e_processamento(cliente, pfx, nfse_xml):
+    res = app_mod.resumir(app_mod.NFSeDoc.from_bytes(nfse_xml), CNPJ)
+    app.state.transport = httpx.MockTransport(AdnSimulado({0: [_item(1, nfse_xml)]}))
+    for criterio, campo in (("competencia", "competencia"), ("processamento", "processamento")):
+        app_mod._ultimas.clear()
+        dia = res[campo][:10]
+        _, linhas = _consultar(cliente, pfx, de=dia, ate=dia, criterio=criterio)
+        assert len([x for x in linhas if x["t"] == "doc"]) == 1, criterio
+    r, _ = _consultar(cliente, pfx, de="2026-01-01", criterio="vencimento")
+    assert r.status_code == 400

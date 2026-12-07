@@ -23,7 +23,11 @@ export interface Pedido {
   /** Período de emissão (AAAA-MM-DD). Começando do NSU 0, o servidor acha o NSU de início sozinho. */
   de?: string;
   ate?: string;
+  /** Qual data da nota vale para o período. */
+  criterio?: CriterioPeriodo;
 }
+
+export type CriterioPeriodo = 'emissao' | 'competencia' | 'processamento';
 
 function bytes(b64: string | null | undefined): Uint8Array | null {
   if (!b64) return null;
@@ -44,6 +48,7 @@ export async function consultar(p: Pedido, aoReceber: (e: Evento_) => void, sina
   if (p.turnstile) form.append('turnstile', p.turnstile);
   if (p.de) form.append('de', p.de);
   if (p.ate) form.append('ate', p.ate);
+  if (p.de || p.ate) form.append('criterio', p.criterio ?? 'emissao');
 
   let resp: Response;
   try {

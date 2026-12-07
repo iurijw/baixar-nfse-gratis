@@ -5,6 +5,7 @@ import { limpar, mascarar, mascararDoc, nomeDaEmpresa, valido } from '../lib/cnp
 import * as mem from '../lib/armazenamento';
 import { dataBr, duracao, moeda, numero, quando } from '../lib/formatar';
 import type { useConsulta } from '../lib/useConsulta';
+import type { CriterioPeriodo } from '../lib/consulta';
 import type { Ambiente } from '../lib/tipos';
 import { Turnstile } from './Turnstile';
 
@@ -35,6 +36,7 @@ export function Ferramenta({ c, sitekey }: { c: Consulta; sitekey: string | null
   const [inicio, setInicio] = useState<'novas' | 'tudo' | 'periodo' | 'nsu'>('tudo');
   const [nsuManual, setNsuManual] = useState('');
   const [periodo, setPeriodo] = useState(() => atalhosPeriodo()[1].valor);
+  const [criterio, setCriterio] = useState<CriterioPeriodo>('emissao');
   const periodoOk = !!periodo.de && !!periodo.ate && periodo.de <= periodo.ate;
   const [avisar, setAvisar] = useState(false);
   const [token, setToken] = useState<string | null>(null);
@@ -124,7 +126,7 @@ export function Ferramenta({ c, sitekey }: { c: Consulta; sitekey: string | null
     if (!arquivo || !podeBuscar) return;
     if (avisar && 'Notification' in window && Notification.permission === 'default') void Notification.requestPermission();
     c.avisar.current = avisar;
-    const filtro = inicio === 'periodo' ? { de: periodo.de, ate: periodo.ate } : {};
+    const filtro = inicio === 'periodo' ? { de: periodo.de, ate: periodo.ate, criterio } : {};
     void c.iniciar({ arquivo, senha, ambiente: AMBIENTE, turnstile: token ?? undefined, ...filtro },
       cnpjs.map((x) => ({ cnpj: x, nome: nomeDe(x), nsu: nsuDe(x) })));
     setToken(null);
@@ -285,7 +287,7 @@ export function Ferramenta({ c, sitekey }: { c: Consulta; sitekey: string | null
             <label className={`opcao${inicio === 'periodo' ? ' marcada' : ''}`}>
               <input type="radio" name="inicio" checked={inicio === 'periodo'} onChange={() => setInicio('periodo')} />
               <span><strong>Por período</strong>
-                <span className="quieto">Só as notas emitidas entre duas datas. O site acha sozinho onde elas começam no Ambiente Nacional</span></span>
+                <span className="quieto">Só as notas entre duas datas, pela emissão, competência ou processamento. O site acha sozinho onde elas começam no Ambiente Nacional</span></span>
             </label>
             {!varias && <label className={`opcao${inicio === 'nsu' ? ' marcada' : ''}`}>
               <input type="radio" name="inicio" checked={inicio === 'nsu'} onChange={() => setInicio('nsu')} />
@@ -295,6 +297,17 @@ export function Ferramenta({ c, sitekey }: { c: Consulta; sitekey: string | null
           </div>
           {inicio === 'periodo' && (
             <div className="periodo">
+              <div className="campo">
+                <span className="rotulo-campo" id="criterio-rotulo">Qual data da nota?</span>
+                <div className="criterios" role="radiogroup" aria-labelledby="criterio-rotulo">
+                  {CRITERIOS.map(([k, t]) => (
+                    <label key={k} className={`criterio${criterio === k ? ' marcado' : ''}`}>
+                      <input type="radio" name="criterio" checked={criterio === k} onChange={() => setCriterio(k)} />
+                      {t}
+                    </label>
+                  ))}
+                </div>
+              </div>
               <div className="periodo-atalhos" role="group" aria-label="Atalhos de período">
                 {atalhosPeriodo().map((a) => (
                   <button type="button" key={a.nome} className={`chip${a.valor.de === periodo.de && a.valor.ate === periodo.ate ? ' marcado' : ''}`}
@@ -303,7 +316,7 @@ export function Ferramenta({ c, sitekey }: { c: Consulta; sitekey: string | null
               </div>
               <div className="periodo-datas">
                 <div className="campo">
-                  <label htmlFor="periodo-de">Emitidas de</label>
+                  <label htmlFor="periodo-de">{CRITERIOS.find(([k]) => k === criterio)![2]} de</label>
                   <input id="periodo-de" type="date" value={periodo.de} max={periodo.ate || undefined} required
                     onChange={(e) => setPeriodo((p) => ({ ...p, de: e.target.value }))} />
                 </div>
@@ -313,7 +326,7 @@ export function Ferramenta({ c, sitekey }: { c: Consulta; sitekey: string | null
                     onChange={(e) => setPeriodo((p) => ({ ...p, ate: e.target.value }))} />
                 </div>
               </div>
-              <p className="quieto">Cancelamentos feitos mais de uma semana depois do fim do período não entram nesta busca.</p>
+              <p className="quieto">{CRITERIOS.find(([k]) => k === criterio)![3]}</p>
             </div>
           )}
           {inicio === 'nsu' && !varias && (
@@ -334,6 +347,12 @@ export function Ferramenta({ c, sitekey }: { c: Consulta; sitekey: string | null
     </div>
   );
 }
+
+const CRITERIOS: Array<[CriterioPeriodo, string, string, string]> = [
+  ['emissao', 'Emissão', 'Emitidas', 'A busca segue uma semana além do fim, para pegar notas que chegam atrasadas ao Ambiente Nacional. Cancelamentos feitos depois disso não entram.'],
+  ['competencia', 'Competência', 'Competência', 'A busca segue dois meses além do fim, porque a nota de um mês costuma ser emitida no mês seguinte. Notas emitidas mais de dois meses depois do fim da competência não entram. É a busca mais demorada das três.'],
+  ['processamento', 'Processamento', 'Processadas', 'A data em que a nota entrou no Ambiente Nacional. É a busca mais exata e a mais rápida. Cancelamentos feitos depois do fim do período não entram.'],
+];
 
 function iso(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;

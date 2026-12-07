@@ -587,3 +587,9 @@ p.frase.oculta { visibility: hidden; }
 .arvore-viva.estreia .arvore-lista li.dentro { transition-delay: calc(var(--entra) * 55ms); }
 .arvore-viva .arvore-lista li:not(.dentro) { transform: translate(calc(var(--nivel) * 20px + 14px), calc(var(--i) * var(--lh))); }
 @media (prefers-reduced-motion: reduce) { .arvore-viva .arvore-lista li, .arvore-viva .arvore-lista { transition: none; } }
+.rotulo-campo { font-size: var(--t-small); font-weight: 550; }
+.criterios { display: inline-flex; flex-wrap: wrap; gap: 4px; padding: 4px; border: 1px solid var(--linha); border-radius: 18px; background: var(--papel); width: fit-content; max-width: 100%; }
+.criterio { position: relative; padding: 7px 14px; border-radius: 999px; font-size: var(--t-small); cursor: pointer; transition: background var(--dur) var(--ease), color var(--dur) var(--ease); }
+.criterio input { position: absolute; opacity: 0; pointer-events: none; }
+.criterio.marcado { background: var(--tinta); color: var(--papel); }
+.criterio:has(input:focus-visible) { outline: 2px solid var(--mar); outline-offset: 2px; }

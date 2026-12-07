@@ -9,14 +9,20 @@ from __future__ import annotations
 
 import re
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import date, timedelta
 
 from baixar import adn
 
 # A data de geração no ADN nunca é anterior à emissão, mas o fuso (UTC × Brasília) pode mudar o dia.
 FOLGA_INICIO = timedelta(days=1)
-# Notas de municípios conveniados podem chegar ao ADN alguns dias depois da emissão: seguimos um pouco além do fim.
-FOLGA_FIM = timedelta(days=7)
+# Até onde seguir depois do fim do período, pela data em que os documentos entram no ADN (≈ processamento):
+# - emissão: notas de municípios conveniados podem chegar ao ADN alguns dias depois de emitidas;
+# - processamento: a data de geração no ADN é a do processamento (folga só para o fuso);
+# - competência: a nota de um mês costuma sair até o meio do mês seguinte, mas pode ser emitida bem depois.
+FOLGAS_FIM = {"emissao": timedelta(days=7), "processamento": timedelta(days=2), "competencia": timedelta(days=62)}
+FOLGA_FIM = FOLGAS_FIM["emissao"]
+CRITERIOS = tuple(FOLGAS_FIM)
 MAX_SONDAGENS = 80
 
 _DATA_XML = re.compile(rb"<dhProc>(\d{4}-\d{2}-\d{2})")
@@ -38,6 +44,51 @@ def mes_da_chave(chave: str | None) -> str | None:
     if not chave or len(chave) != 50 or not chave.isdigit():
         return None
     return f"20{chave[36:38]}-{chave[38:40]}"
+
+
+@dataclass(frozen=True)
+class Periodo:
+    """Período pedido: datas (AAAA-MM-DD) e qual data da nota vale (emissão, processamento ou competência).
+
+    Emissão, processamento e competência nunca vêm depois da entrada no ADN (a competência não pode passar da
+    emissão), então começar pelo NSU de ``de`` não perde nada em nenhum dos três.
+    """
+
+    de: date | None
+    ate: date | None
+    criterio: str = "emissao"
+
+    @property
+    def de_txt(self) -> str | None:
+        return self.de.isoformat() if self.de else None
+
+    @property
+    def ate_txt(self) -> str | None:
+        return self.ate.isoformat() if self.ate else None
+
+    @property
+    def parar_depois(self) -> str | None:
+        """Dia de entrada no ADN a partir do qual já não chega nota do período."""
+        return (self.ate + FOLGAS_FIM[self.criterio]).isoformat() if self.ate else None
+
+    def dentro(self, resumo: dict) -> bool:
+        dia = (resumo.get(self.criterio) or "")[:10]
+        if not dia:
+            return True
+        return not ((self.de_txt and dia < self.de_txt) or (self.ate_txt and dia > self.ate_txt))
+
+    def evento_dentro(self, chave: str | None) -> bool:
+        """Eventos pelo mês de emissão gravado na chave: só corta o que com certeza é de nota fora do período."""
+        mes = mes_da_chave(chave)
+        if not mes:
+            return True
+        if self.criterio == "competencia":
+            # competência ≤ emissão: a nota do período foi emitida a partir do mês de ``de`` até a folga do fim
+            return not ((self.de_txt and mes < self.de_txt[:7]) or (self.parar_depois and mes > self.parar_depois[:7]))
+        if self.criterio == "processamento":
+            # emissão ≤ processamento: só dá para cortar o que foi emitido depois do fim
+            return not (self.ate_txt and mes > self.ate_txt[:7])
+        return not ((self.de_txt and mes < self.de_txt[:7]) or (self.ate_txt and mes > self.ate_txt[:7]))
 
 
 class Sondagem:
