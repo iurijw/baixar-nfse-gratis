@@ -58,12 +58,12 @@ export function TituloRotativo() {
   const caixa = useRef<HTMLDivElement>(null);
 
   const frases: Frase[] = [
-    { id: 'titulo', ms: 7000, trechos: ['Download de NFS-e em lote para empresas e contadores, ', { no: <em>grátis</em> }] },
+    { id: 'titulo', ms: 3000, trechos: ['Download de NFS-e em lote para empresas e contadores, ', { no: <em>grátis</em> }] },
   ];
   if (m && m.consultas > 0) {
     frases.push({
       id: 'numeros',
-      ms: 7000,
+      ms: 3000,
       trechos: [
         'Já baixamos ',
         { no: <Numero valor={m.notas} ativo={frases.length === atual} /> },
@@ -75,7 +75,7 @@ export function TituloRotativo() {
   }
   frases.push({
     id: 'pix',
-    ms: 7500,
+    ms: 3000,
     trechos: [
       'Poderia ajudar a manter o projeto online? O meu Pix é ',
       { no: (
@@ -116,7 +116,7 @@ export function TituloRotativo() {
   // a frase que saiu some depois da animação de saída
   useEffect(() => {
     if (anterior === null) return;
-    const t = setTimeout(() => setAnterior(null), 520);
+    const t = setTimeout(() => setAnterior(null), 400);
     return () => clearTimeout(t);
   }, [anterior, volta]);
 

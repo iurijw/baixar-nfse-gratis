@@ -507,8 +507,8 @@ button, input, select { font: inherit; color: inherit; }
 .frase.oculta { opacity: 0; pointer-events: none; }
 p.frase.oculta { visibility: hidden; }
 .frase .palavra { display: inline-block; }
-.frase.ativa .palavra { animation: palavra-entra 720ms var(--ease) both; animation-delay: calc(var(--p, 0) * 55ms); }
-.frase.saindo { animation: frase-sai 480ms var(--ease) both; pointer-events: none; }
+.frase.ativa .palavra { animation: palavra-entra 560ms var(--ease) both; animation-delay: calc(var(--p, 0) * 40ms); }
+.frase.saindo { animation: frase-sai 360ms var(--ease) both; pointer-events: none; }
 @keyframes palavra-entra { from { opacity: 0; transform: translateY(0.35em); filter: blur(8px); } to { opacity: 1; transform: none; filter: none; } }
 @keyframes frase-sai { to { opacity: 0; transform: translateY(-0.22em); filter: blur(6px); } }
 .numero-vivo { display: inline-flex; color: var(--mar); font-variant-numeric: tabular-nums; vertical-align: bottom; }
