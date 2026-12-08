@@ -18,7 +18,7 @@ from typing import Any
 
 import httpx
 from fastapi import FastAPI, File, Form, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 
 from baixar import adn, config, periodo
 from baixar.nfse.certificate import Certificado, CertificadoError
@@ -382,6 +382,12 @@ if config.WEB_DIST and Path(config.WEB_DIST).is_dir():
             return FileResponse(alvo, headers={"Cache-Control": cache})
         if caminho.startswith("api/"):
             return JSONResponse({"erro": "não encontrado"}, status_code=404)
+        # Páginas de guia: o build gera web/dist/<slug>/index.html, com o HTML e as metas próprios de cada uma.
+        pagina = (_dist / caminho.strip("/") / "index.html").resolve()
+        if caminho.strip("/") and pagina.is_file() and _dist in pagina.parents:
+            if caminho.endswith("/"):
+                return RedirectResponse(f"/{caminho.strip('/')}", status_code=301)
+            return FileResponse(pagina, headers={"Cache-Control": "no-cache"})
         # O site é uma página só: outro caminho mostra a página, mas com 404 (sem "soft 404" no Google).
         status = 200 if caminho in ("", "index.html") else 404
         return FileResponse(_dist / "index.html", status_code=status, headers={"Cache-Control": "no-cache"})

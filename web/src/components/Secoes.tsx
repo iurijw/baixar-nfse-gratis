@@ -6,6 +6,7 @@ import * as mem from '../lib/armazenamento';
 import { baixar } from '../lib/exportar';
 import { ArvoreZip } from './ArvoreZip';
 import { ATUALIZADO, FATOS, PERGUNTAS, RESUMO } from '../conteudo';
+import { GUIAS } from '../guias';
 
 export function Paginas() {
   return (
@@ -14,6 +15,7 @@ export function Paginas() {
       <Arquivos />
       <Seguranca />
       <Resumo />
+      <Guias />
       <Perguntas />
       <Doacao />
     </>
@@ -156,6 +158,27 @@ function Resumo() {
   );
 }
 
+function Guias() {
+  return (
+    <section className="secao" id="guias" aria-labelledby="t-guias">
+      <div className="wrap">
+        <p className="sobretitulo">Guias</p>
+        <h2 id="t-guias">Passo a passo para cada situação</h2>
+        <ul className="guias-lista">
+          {GUIAS.map((g) => (
+            <li key={g.slug}>
+              <a href={`/${g.slug}`}>
+                <strong>{g.h1}</strong>
+                <span>{g.descricao}</span>
+              </a>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </section>
+  );
+}
+
 function Perguntas() {
   return (
     <section className="secao" id="perguntas" aria-labelledby="t-perg">
@@ -177,7 +200,7 @@ function Perguntas() {
   );
 }
 
-function Doacao() {
+export function Doacao() {
   return (
     <section className="secao secao-doacao" id="doacao" aria-labelledby="t-doacao">
       <div className="wrap doacao">

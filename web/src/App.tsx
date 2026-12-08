@@ -7,8 +7,10 @@ import { useConsulta } from './lib/useConsulta';
 import { REPOSITORIO } from './config';
 import { useTema } from './lib/tema';
 import { TituloRotativo } from './components/TituloRotativo';
+import { PaginaGuia } from './components/Guia';
+import { GUIAS, type Guia } from './guias';
 
-export default function App() {
+export default function App({ guia = null }: { guia?: Guia | null }) {
   const c = useConsulta();
   const [saude, setSaude] = useState<{ turnstile: string | null; commit: string; versao: string } | null>(null);
   const [menu, setMenu] = useState(false);
@@ -22,10 +24,12 @@ export default function App() {
   }, []);
 
   const rodando = c.fase === 'rodando' || c.fase === 'fila';
+  // Nas páginas de guia, os links do menu apontam para as seções da página inicial.
+  const ir = guia ? '/' : '';
 
   return (
     <>
-      <a className="pular" href="#ferramenta">Pular para a consulta</a>
+      <a className="pular" href="#ferramenta">{guia?.ferramenta === 'pdf' ? 'Pular para o conversor' : 'Pular para a consulta'}</a>
       <header className={`nav${menu ? ' aberto' : ''}`}>
         <div className="wrap nav-linha">
           <a className="marca-site" href="/" aria-label="Baixar NFS-e Grátis, início">
@@ -35,10 +39,10 @@ export default function App() {
             <span>baixar<b>nfse</b>grátis</span>
           </a>
           <nav aria-label="Seções">
-            <a href="#como-funciona">Como funciona</a>
-            <a href="#arquivos">O que vem no ZIP</a>
-            <a href="#seguranca">Segurança</a>
-            <a href="#perguntas">Perguntas</a>
+            <a href={`${ir}#como-funciona`}>Como funciona</a>
+            <a href={`${ir}#arquivos`}>O que vem no ZIP</a>
+            <a href={`${ir}#seguranca`}>Segurança</a>
+            <a href={`${ir}#perguntas`}>Perguntas</a>
             <a href={REPOSITORIO} target="_blank" rel="noreferrer noopener">Código aberto</a>
           </nav>
           <button type="button" className="tema-botao" onClick={alternar} aria-label={tema === 'escuro' ? 'Usar tema claro' : 'Usar tema escuro'} title={tema === 'escuro' ? 'Tema claro' : 'Tema escuro'}>
@@ -48,50 +52,55 @@ export default function App() {
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M20.2 14.6A8.4 8.4 0 0 1 9.4 3.8a8.4 8.4 0 1 0 10.8 10.8Z" /></svg>
             )}
           </button>
-          <a className="btn btn-primario btn-nav" href="#ferramenta">Baixar minhas notas</a>
+          <a className="btn btn-primario btn-nav" href={guia?.ferramenta === 'pdf' ? '/#ferramenta' : '#ferramenta'}>Baixar minhas notas</a>
           <button type="button" className="menu-botao" aria-expanded={menu} aria-label={menu ? 'Fechar menu' : 'Abrir menu'} onClick={() => setMenu((m) => !m)}>
             <span /><span />
           </button>
         </div>
         {menu && (
           <div className="menu-celular" onClick={() => setMenu(false)}>
-            <a href="#como-funciona">Como funciona</a>
-            <a href="#arquivos">O que vem no ZIP</a>
-            <a href="#seguranca">Segurança</a>
-            <a href="#perguntas">Perguntas</a>
-            <a href="#doacao">Doação via Pix</a>
+            <a href={`${ir}#como-funciona`}>Como funciona</a>
+            <a href={`${ir}#arquivos`}>O que vem no ZIP</a>
+            <a href={`${ir}#seguranca`}>Segurança</a>
+            <a href={`${ir}#perguntas`}>Perguntas</a>
+            <a href={`${ir}#doacao`}>Doação via Pix</a>
             <a href={REPOSITORIO} target="_blank" rel="noreferrer noopener">Código aberto no GitHub</a>
           </div>
         )}
       </header>
 
       <main>
-        <section className="hero" data-enter>
-          <div className="hero-fundo" aria-hidden="true">
-            <DotGrid key={tema} dotSize={3} gap={22} baseColor={tema === 'escuro' ? '#1a3048' : '#c9d6e2'} activeColor={tema === 'escuro' ? '#5cb8ef' : '#0b4a7a'} proximity={140} fade={0.6} opacity={0.9} intro />
-          </div>
-          <div className="wrap hero-grade">
-            <div className="hero-texto">
-              <p className="sobretitulo entra" style={{ '--i': 0 } as React.CSSProperties}>Notas do Ambiente Nacional · NFS-e padrão nacional</p>
-              <TituloRotativo />
-              <p className="lead entra" style={{ '--i': 2 } as React.CSSProperties}>
-                Use o certificado A1 para baixar o XML, o PDF e uma planilha de todas as notas emitidas e recebidas. Até 10.000 documentos por consulta, e nada fica salvo no nosso servidor.
-              </p>
-              <ul className="hero-fatos entra" style={{ '--i': 3 } as React.CSSProperties}>
-                <li><Check /> Próprio CNPJ ou como procurador</li>
-                <li><Check /> ZIP organizado por mês</li>
-                <li><Check /> Planilha Excel pronta</li>
-              </ul>
-            </div>
-            <div className="hero-ferramenta entra" style={{ '--i': 2 } as React.CSSProperties}>
-              <Ferramenta c={c} sitekey={saude?.turnstile ?? null} />
-            </div>
-          </div>
-        </section>
+        {guia ? (
+          <PaginaGuia guia={guia} c={c} sitekey={saude?.turnstile ?? null} rodando={rodando} tema={tema} />
+        ) : (
+          <>
+            <section className="hero" data-enter>
+              <div className="hero-fundo" aria-hidden="true">
+                <DotGrid key={tema} dotSize={3} gap={22} baseColor={tema === 'escuro' ? '#1a3048' : '#c9d6e2'} activeColor={tema === 'escuro' ? '#5cb8ef' : '#0b4a7a'} proximity={140} fade={0.6} opacity={0.9} intro />
+              </div>
+              <div className="wrap hero-grade">
+                <div className="hero-texto">
+                  <p className="sobretitulo entra" style={{ '--i': 0 } as React.CSSProperties}>Notas do Ambiente Nacional · NFS-e padrão nacional</p>
+                  <TituloRotativo />
+                  <p className="lead entra" style={{ '--i': 2 } as React.CSSProperties}>
+                    Use o certificado A1 para baixar o XML, o PDF e uma planilha de todas as notas emitidas e recebidas. Até 10.000 documentos por consulta, e nada fica salvo no nosso servidor.
+                  </p>
+                  <ul className="hero-fatos entra" style={{ '--i': 3 } as React.CSSProperties}>
+                    <li><Check /> Próprio CNPJ ou como procurador</li>
+                    <li><Check /> ZIP organizado por mês</li>
+                    <li><Check /> Planilha Excel pronta</li>
+                  </ul>
+                </div>
+                <div className="hero-ferramenta entra" style={{ '--i': 2 } as React.CSSProperties}>
+                  <Ferramenta c={c} sitekey={saude?.turnstile ?? null} />
+                </div>
+              </div>
+            </section>
 
-        {c.res && <Resultado res={c.res} rodando={rodando} />}
-
-        <Paginas />
+            {c.res && <Resultado res={c.res} rodando={rodando} />}
+            <Paginas />
+          </>
+        )}
       </main>
 
       <footer className="rodape">
@@ -102,9 +111,12 @@ export default function App() {
           </div>
           <div className="rodape-links">
             <a href={REPOSITORIO} target="_blank" rel="noreferrer noopener">Código no GitHub</a>
-            <a href="#seguranca">Privacidade e segurança</a>
-            <a href="#doacao">Doação via Pix</a>
+            <a href={`${ir}#seguranca`}>Privacidade e segurança</a>
+            <a href={`${ir}#doacao`}>Doação via Pix</a>
           </div>
+          <nav className="rodape-links" aria-label="Guias">
+            {GUIAS.map((g) => <a key={g.slug} href={`/${g.slug}`} aria-current={guia?.slug === g.slug ? 'page' : undefined}>{g.curto}</a>)}
+          </nav>
           <p className="quieto rodape-versao">
             Versão {saude?.versao ?? '—'}
             {saude?.commit && (
